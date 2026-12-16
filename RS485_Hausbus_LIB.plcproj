@@ -19,11 +19,14 @@
     <Company>NKAutomation</Company>
     <Released>true</Released>
     <Title>RS485_Hausbus_Kernal</Title>
-    <ProjectVersion>1.5.0.5</ProjectVersion>
+    <ProjectVersion>1.6.2.1</ProjectVersion>
     <Author>N.Kersting</Author>
     <Description>Der reine RS485 Hausbus Kernal. </Description>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="POUs\RS485_Hausbus_FB\00_CMD\HB_TryReadNumber.TcPOU">
+      <SubType>Code</SubType>
+    </Compile>
     <Compile Include="DUTs\HausBus\BusTaster\ST_BusTaster6F_Cnt.TcDUT">
       <SubType>Code</SubType>
     </Compile>

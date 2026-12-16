@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.15">
   <POU Name="fb_BusRhdEvent" Id="{c055a99f-feb7-4771-8d06-b7c7237f02d5}" SpecialFunc="None">
     <Declaration><![CDATA[(*======================================================================================================================================*)
@@ -36,7 +36,7 @@ VAR_OUTPUT
 	Q_tUpdate				:TIME;
 	Q_sLastUpdate			:STRING(12);
 END_VAR
-VAR	
+VAR
 	findStringTemp			:STRING(255);	(* Wird für TMP/ BRS/ RHD verwendet *)
 
 	sTemp1					:STRING(255);
@@ -46,8 +46,6 @@ VAR
 		
 	iFindString	:int;
 	icnt					:INT ;
-	r_trigCnt				:r_trig;
-	
 	bStartupStart			:BOOL;
 	bStartupDone			:BOOL;
 	
@@ -58,149 +56,70 @@ VAR
 	
 	sLastString				:STRING(255);
 	bNeedProcess			:BOOL;
+
+(* Ab 1.6.2.1 am Ende ergaenzte Variablen. *)
+    diActiveID : DINT;
+    iActiveInstID : INT;
+    iMatch : INT;
+    iStart : INT;
+    sStatus : STRING(255);
+    sReply : STRING(255);
+    lrDecoded : LREAL;
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[r_trigCnt();
+      <ST><![CDATA[bUpdated := FALSE;
 
-(* Automatische Fehlererkennung *)
-IF NOT I_bExecute
-	OR (I_diID = 0)
-	OR (I_iInstID = 0)
-THEN
-	iStartup := 0;
+IF NOT I_bExecute OR I_bReset OR (I_diID <= 0) OR (I_iInstID <= 0) THEN
+    Q_bStartupDone := FALSE;
+    Q_lrRhd := 0.0;
+    Q_sLastUpdate := '';
+    sLastString := '';
+ELSE
+    IF NOT Q_bStartupDone OR (diActiveID <> I_diID) OR (iActiveInstID <> I_iInstID) THEN
+        sStatus := F_RS485HB_TO_ASCII_RX(I_diID := I_diID, I_iInstID := I_iInstID,
+            I_EnumHBUnitTX := E_EnumHBUnitTX.E_HB_UNIT_RHD,
+            I_EnumHBCmdRX := E_EnumHBCmdRX.E_HB_CMD_STATUS, I_iP1 := 0);
+        sReply := F_RS485HB_TO_ASCII_RX(I_diID := I_diID, I_iInstID := I_iInstID,
+            I_EnumHBUnitTX := E_EnumHBUnitTX.E_HB_UNIT_RHD,
+            I_EnumHBCmdRX := E_EnumHBCmdRX.E_HB_CMD_rSTATUS, I_iP1 := 0);
+        // A matching old decoder may already hold a valid measurement.
+        IF NOT ((diActiveID = 0) AND Q_bStartupDone AND (sStatus = findStringTemp)) THEN
+            Q_lrRhd := 0.0;
+            Q_sLastUpdate := '';
+            sLastString := '';
+        END_IF
+        diActiveID := I_diID;
+        iActiveInstID := I_iInstID;
+        Q_bStartupDone := TRUE;
+    END_IF
+
+    IF (I_sReceivedString <> '') AND (I_sReceivedString <> sLastString) THEN
+        iStart := 0;
+        iMatch := FIND(I_sReceivedString, sReply);
+        IF (sReply <> '') AND (iMatch > 0) THEN
+            iStart := iMatch + LEN(sReply);
+        ELSE
+            iMatch := FIND(I_sReceivedString, sStatus);
+            IF (sStatus <> '') AND (iMatch > 0) THEN
+                iStart := iMatch + LEN(sStatus);
+            END_IF
+        END_IF
+
+        IF iStart > 0 THEN
+            bUpdated := HB_TryReadNumber(I_sFrame := I_sReceivedString,
+                I_iStart := iStart, I_bDecimal := TRUE, Q_lrValue => lrDecoded);
+            IF bUpdated THEN
+                Q_lrRhd := lrDecoded;
+                Q_sLastUpdate := sGlobClock_SMH;
+            END_IF
+        END_IF
+    END_IF
+    sLastString := I_sReceivedString;
 END_IF
 
-(* Warten, ob der String sich geändert hat*)
-bNeedProcess :=	(I_sReceivedString <> sLastString) 
-				AND (I_sReceivedString <> '');
-				
-CASE iStartup OF 
-(*=====================================*)
-0 :	(* INIT *)
-	bStartupDone := FALSE;
-	bStartupStart := FALSE;
-	sTemp2 :=sTemp1 := '0';
-	r_trigCnt.CLK := FALSE;
-	bNeedProcess := FALSE;
-	sLastString := '';
-	
-	IF I_bExecute
-		AND NOT bStartupDone
-		AND NOT I_bReset
-		AND (I_diID <> 0)
-		AND (I_iInstID <>0)
-	THEN
-		bStartupStart := TRUE;
-		iStartup := iStartup +10;
-	END_IF
-	
-(*=====================================*)
-10 :(* String vorbereiten *)	
-	
-	findStringTemp := F_RS485HB_TO_ASCII_RX(
-								I_diID			:= I_diID, 
-								I_iInstID		:= I_iInstID,	
-								I_EnumHBUnitTX	:= E_EnumHBUnitTX.E_HB_UNIT_RHD, 	
-								I_EnumHBCmdRX	:= E_EnumHBCmdRX.E_HB_CMD_STATUS , 
-								I_iP1			:= 0);
-	iStartup := 999;
-	
-(*=====================================*)
-999 :(* READY *)
-	bStartupDone := TRUE;
-	
-	IF I_bReset 
-	THEN
-		iStartup := 0;
-	ELSE
-		IF bNeedProcess
-		THEN
-			iFindString :=	FIND(I_sReceivedString,findStringTemp);
-			
-			IF iFindString>0
-			THEN
-				r_trigCnt.CLK := TRUE;
-				startPos := iFindString; // Position des Suchstrings       
-				(*Temperatur steht direkt nach dem Suchstring*)
-				startPos := startPos + LEN(findStringTemp); (*Startposition für Temperatur*)
-				(* Temperatur bis zum nächsten Komma oder Ende auslesen (maximal 6 Zeichen: z.B. 24,74)*)
-				sTemp1 := MID(I_sReceivedString, 5, startPos);
-				(*Dezimalpunkt für STRING_TO_LREAL anpassen, falls nötig *)
-				sTemp1 := REPLACE(sTemp1, '.',1,3); (* 1. Vorkommen ersetzen *)
-			ELSE
-				r_trigCnt.CLK := FALSE;
-			END_IF
-			
-			sLastString :=	I_sReceivedString;	(* Letzten String Speichern *)
-		END_IF
-	END_IF
-		
-	
-	Q_lrRhd := STRING_TO_LREAL(sTemp1);
-	
-	(* Counter für Diagnose *)
-	IF r_trigCnt.Q
-	THEN
-		Q_sLastUpdate :=	sGlobClock_SMH;	(* Globale Uhrzeit SMH*)
-		
-		bUpdated := TRUE;
-		sTemp2 :=	I_sReceivedString;	(* Speichern der Werte *)
-		icnt := icnt+1;
-	ELSE
-		bUpdated := FALSE;
-	END_IF
-	
-END_CASE
-
-Q_bStartupDone := bStartupDone;
-
-(*=====================================*)
-(* Zeitmessung zwischen den Updates *)
-fbtimeDiff(
-	I_bStart:= 			bUpdated, 
-	I_bReset:= 			I_bReset, 
-	Q_tDiffTime=>		Q_tUpdate);]]></ST>
+fbtimeDiff(I_bStart := bUpdated, I_bReset := NOT I_bExecute OR I_bReset,
+    Q_tDiffTime => Q_tUpdate);]]></ST>
     </Implementation>
-    <LineIds Name="fb_BusRhdEvent">
-      <LineId Id="291" Count="0" />
-      <LineId Id="403" Count="0" />
-      <LineId Id="292" Count="1" />
-      <LineId Id="297" Count="0" />
-      <LineId Id="716" Count="0" />
-      <LineId Id="298" Count="2" />
-      <LineId Id="595" Count="2" />
-      <LineId Id="301" Count="0" />
-      <LineId Id="598" Count="0" />
-      <LineId Id="302" Count="5" />
-      <LineId Id="402" Count="0" />
-      <LineId Id="309" Count="0" />
-      <LineId Id="650" Count="1" />
-      <LineId Id="310" Count="1" />
-      <LineId Id="442" Count="0" />
-      <LineId Id="315" Count="0" />
-      <LineId Id="717" Count="0" />
-      <LineId Id="316" Count="5" />
-      <LineId Id="327" Count="0" />
-      <LineId Id="709" Count="0" />
-      <LineId Id="719" Count="4" />
-      <LineId Id="718" Count="0" />
-      <LineId Id="329" Count="5" />
-      <LineId Id="371" Count="2" />
-      <LineId Id="375" Count="0" />
-      <LineId Id="543" Count="0" />
-      <LineId Id="376" Count="15" />
-      <LineId Id="599" Count="1" />
-      <LineId Id="546" Count="0" />
-      <LineId Id="392" Count="7" />
-      <LineId Id="497" Count="1" />
-      <LineId Id="491" Count="0" />
-      <LineId Id="400" Count="1" />
-      <LineId Id="492" Count="1" />
-      <LineId Id="363" Count="3" />
-      <LineId Id="152" Count="0" />
-      <LineId Id="482" Count="5" />
-      <LineId Id="481" Count="0" />
-    </LineIds>
   </POU>
 </TcPlcObject>

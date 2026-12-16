@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.15">
   <POU Name="fb_TempBus4F" Id="{a5282ace-5420-4efa-a613-f0fd359b66e9}" SpecialFunc="None">
     <Declaration><![CDATA[(*======================================================================================================================================*)
@@ -114,6 +114,7 @@ VAR
 	bStartupDone			:BOOL;
 	bEventStartupDone		:BOOL;
 	bMemWifi				:BOOL;
+	bInputConfigError		:BOOL;
 	
 	iCntStartupDone			:int;
 
@@ -124,6 +125,8 @@ END_VAR]]></Declaration>
 (* Parameter *)
 tPingTimer :=			I_tPingTime;
 bCheckPing :=			I_bUsePing;
+bInputConfigError :=	(I_stInput.iAnzTempSens < 0)
+						OR (I_stInput.iAnzTempSens > 4);
 
 (*///////////////////////////////////////////////////////////*)
 (* Reset *)
@@ -142,7 +145,7 @@ fbUniHBComOperator(
 	I_bExecute:= 			I_stInput.bExecute
 							AND NOT r_TrigReset.Q, 
 	I_bPing:= 				fbBusPingEvent.Q_bOut, 
-	I_bPingCheck:=			I_bPingStart,
+	I_bPingCheck:=			I_bPingStart AND bCheckPing,
 	I_bEventStartupDone:= 	bEventStartupDone, 
 	I_bResetSendDone:= 		bResetDone,	 
 	I_bStartupDone:= 		bStartupDone, 
@@ -211,12 +214,15 @@ END_CASE
 IF fbUniHBComOperator.Q_bActivateSend
 THEN
 	Q_sFiFoSend :=	sFiFoSend;
+ELSE
+	Q_sFiFoSend := '';
 END_IF
 	
 (*///////////////////////////////////////////////////////////*)
 (* Outputs *)
 Q_stOutput.bCOM 		:=	fbUniHBComOperator.Q_bCom;
-Q_stOutput.bError 		:= 	fbUniHBComOperator.Q_bError;
+Q_stOutput.bError 		:= 	fbUniHBComOperator.Q_bError OR fbRS485HBStringBuilder.Q_bError
+							OR bInputConfigError;
 Q_stOutput.bStartupDone	:=	fbUniHBComOperator.Q_bOP;
 Q_stOutput.dwChanges	:=	fbUniHBComOperator.Q_dwChanges;
 ]]></ST>
@@ -230,15 +236,19 @@ Q_stOutput.dwChanges	:=	fbUniHBComOperator.Q_dwChanges;
 IF fbUniHBComOperator.Q_bResetEvents
 THEN
 	sReceived := '';
-		
-	FOR i :=1 TO I_stInput.iAnzTempSens BY 1 DO 
-		Q_stOutput.lrTemp[i] := 0;
-	END_FOR
+
+	IF NOT bInputConfigError
+	THEN
+		FOR i :=1 TO I_stInput.iAnzTempSens BY 1 DO
+			Q_stOutput.lrTemp[i] := 0;
+		END_FOR
+	END_IF
 ELSE
 	sReceived := I_StringReceived;
 END_IF
 
-IF I_stInput.iAnzTempSens > 0
+IF (I_stInput.iAnzTempSens > 0)
+	AND NOT bInputConfigError
 THEN
 	iCntStartupDone := 0;
 	
@@ -258,6 +268,8 @@ THEN
 			iCntStartupDone := iCntStartupDone +1;
 		END_IF
 	END_FOR
+ELSE
+	iCntStartupDone := 0;
 END_IF
 
 fbBusPingEvent(
@@ -267,7 +279,8 @@ fbBusPingEvent(
 	I_sReceivedString		:= 	sReceived, 
 	Q_bOut					=> 	);
 	
-bEventStartupDone :=	(iCntStartupDone = I_stInput.iAnzTempSens)
+bEventStartupDone :=	NOT bInputConfigError
+						AND (iCntStartupDone = I_stInput.iAnzTempSens)
 						AND fbBusPingEvent.Q_bStartupDone;
 						]]></ST>
       </Implementation>
@@ -402,6 +415,7 @@ CASE iStepSet OF
 
 	(* Senden an FiFo*)
 	IF I_bFiFoDone
+	    AND fbRS485HBStringBuilder.Q_bDone
 	THEN
 		sFiFoSend :=	sSendString;
 	END_IF
@@ -651,306 +665,5 @@ END_CASE
 		]]></ST>
       </Implementation>
     </Action>
-    <LineIds Name="fb_TempBus4F">
-      <LineId Id="2349" Count="2" />
-      <LineId Id="2353" Count="0" />
-      <LineId Id="2586" Count="1" />
-      <LineId Id="2582" Count="0" />
-      <LineId Id="2575" Count="0" />
-      <LineId Id="2593" Count="1" />
-      <LineId Id="2588" Count="0" />
-      <LineId Id="2584" Count="0" />
-      <LineId Id="2589" Count="1" />
-      <LineId Id="2592" Count="0" />
-      <LineId Id="2576" Count="0" />
-      <LineId Id="2477" Count="0" />
-      <LineId Id="2479" Count="0" />
-      <LineId Id="2483" Count="1" />
-      <LineId Id="2585" Count="0" />
-      <LineId Id="2485" Count="0" />
-      <LineId Id="2968" Count="0" />
-      <LineId Id="2486" Count="4" />
-      <LineId Id="2524" Count="0" />
-      <LineId Id="2491" Count="4" />
-      <LineId Id="2499" Count="0" />
-      <LineId Id="2496" Count="1" />
-      <LineId Id="1315" Count="0" />
-      <LineId Id="2501" Count="0" />
-      <LineId Id="2533" Count="0" />
-      <LineId Id="2531" Count="0" />
-      <LineId Id="2498" Count="0" />
-      <LineId Id="2541" Count="0" />
-      <LineId Id="2537" Count="0" />
-      <LineId Id="2599" Count="0" />
-      <LineId Id="2542" Count="0" />
-      <LineId Id="2600" Count="0" />
-      <LineId Id="2717" Count="1" />
-      <LineId Id="2530" Count="0" />
-      <LineId Id="2538" Count="0" />
-      <LineId Id="2535" Count="0" />
-      <LineId Id="2596" Count="1" />
-      <LineId Id="2564" Count="2" />
-      <LineId Id="2536" Count="0" />
-      <LineId Id="2534" Count="0" />
-      <LineId Id="2539" Count="1" />
-      <LineId Id="2555" Count="4" />
-      <LineId Id="2543" Count="2" />
-      <LineId Id="2560" Count="2" />
-      <LineId Id="2548" Count="0" />
-      <LineId Id="2547" Count="0" />
-      <LineId Id="2550" Count="0" />
-      <LineId Id="2570" Count="0" />
-      <LineId Id="2568" Count="1" />
-      <LineId Id="2549" Count="0" />
-      <LineId Id="2551" Count="0" />
-      <LineId Id="2554" Count="0" />
-      <LineId Id="2571" Count="2" />
-      <LineId Id="2528" Count="0" />
-      <LineId Id="2574" Count="0" />
-      <LineId Id="1310" Count="1" />
-      <LineId Id="1318" Count="1" />
-      <LineId Id="1467" Count="0" />
-      <LineId Id="1320" Count="0" />
-      <LineId Id="948" Count="0" />
-      <LineId Id="570" Count="0" />
-      <LineId Id="1241" Count="0" />
-      <LineId Id="569" Count="0" />
-      <LineId Id="571" Count="0" />
-      <LineId Id="667" Count="1" />
-      <LineId Id="2838" Count="0" />
-    </LineIds>
-    <LineIds Name="fb_TempBus4F.ac00_Event">
-      <LineId Id="140" Count="0" />
-      <LineId Id="181" Count="0" />
-      <LineId Id="183" Count="0" />
-      <LineId Id="246" Count="0" />
-      <LineId Id="245" Count="0" />
-      <LineId Id="247" Count="0" />
-      <LineId Id="251" Count="0" />
-      <LineId Id="343" Count="0" />
-      <LineId Id="702" Count="0" />
-      <LineId Id="280" Count="0" />
-      <LineId Id="703" Count="0" />
-      <LineId Id="475" Count="1" />
-      <LineId Id="265" Count="0" />
-      <LineId Id="681" Count="0" />
-      <LineId Id="655" Count="0" />
-      <LineId Id="682" Count="0" />
-      <LineId Id="695" Count="0" />
-      <LineId Id="701" Count="0" />
-      <LineId Id="685" Count="9" />
-      <LineId Id="696" Count="2" />
-      <LineId Id="700" Count="0" />
-      <LineId Id="699" Count="0" />
-      <LineId Id="684" Count="0" />
-      <LineId Id="683" Count="0" />
-      <LineId Id="656" Count="0" />
-      <LineId Id="588" Count="4" />
-      <LineId Id="401" Count="0" />
-      <LineId Id="593" Count="0" />
-      <LineId Id="271" Count="0" />
-      <LineId Id="270" Count="0" />
-      <LineId Id="406" Count="0" />
-    </LineIds>
-    <LineIds Name="fb_TempBus4F.ac01_SetConfig">
-      <LineId Id="386" Count="1" />
-      <LineId Id="71" Count="0" />
-      <LineId Id="388" Count="0" />
-      <LineId Id="58" Count="0" />
-      <LineId Id="151" Count="0" />
-      <LineId Id="327" Count="0" />
-      <LineId Id="1193" Count="0" />
-      <LineId Id="1430" Count="0" />
-      <LineId Id="1432" Count="1" />
-      <LineId Id="1419" Count="0" />
-      <LineId Id="1" Count="1" />
-      <LineId Id="91" Count="0" />
-      <LineId Id="1330" Count="0" />
-      <LineId Id="1327" Count="2" />
-      <LineId Id="92" Count="0" />
-      <LineId Id="849" Count="0" />
-      <LineId Id="1418" Count="0" />
-      <LineId Id="855" Count="0" />
-      <LineId Id="1125" Count="1" />
-      <LineId Id="1128" Count="0" />
-      <LineId Id="1130" Count="1" />
-      <LineId Id="1138" Count="0" />
-      <LineId Id="1132" Count="0" />
-      <LineId Id="1129" Count="0" />
-      <LineId Id="309" Count="0" />
-      <LineId Id="282" Count="0" />
-      <LineId Id="10" Count="0" />
-      <LineId Id="1307" Count="0" />
-      <LineId Id="1422" Count="0" />
-      <LineId Id="1425" Count="2" />
-      <LineId Id="1431" Count="0" />
-      <LineId Id="1429" Count="0" />
-      <LineId Id="1434" Count="4" />
-      <LineId Id="1428" Count="0" />
-      <LineId Id="1423" Count="0" />
-      <LineId Id="1312" Count="6" />
-      <LineId Id="1323" Count="0" />
-      <LineId Id="599" Count="1" />
-      <LineId Id="1326" Count="0" />
-      <LineId Id="601" Count="2" />
-      <LineId Id="1343" Count="0" />
-      <LineId Id="722" Count="1" />
-      <LineId Id="1346" Count="2" />
-      <LineId Id="860" Count="0" />
-      <LineId Id="830" Count="0" />
-      <LineId Id="724" Count="0" />
-      <LineId Id="20" Count="0" />
-      <LineId Id="887" Count="0" />
-      <LineId Id="240" Count="0" />
-      <LineId Id="222" Count="0" />
-      <LineId Id="633" Count="1" />
-      <LineId Id="636" Count="0" />
-      <LineId Id="638" Count="0" />
-      <LineId Id="635" Count="0" />
-      <LineId Id="514" Count="0" />
-      <LineId Id="3" Count="0" />
-      <LineId Id="155" Count="0" />
-      <LineId Id="154" Count="0" />
-    </LineIds>
-    <LineIds Name="fb_TempBus4F.ac01_SetReset">
-      <LineId Id="301" Count="1" />
-      <LineId Id="300" Count="0" />
-      <LineId Id="401" Count="1" />
-      <LineId Id="268" Count="0" />
-      <LineId Id="58" Count="0" />
-      <LineId Id="1" Count="0" />
-      <LineId Id="258" Count="0" />
-      <LineId Id="4" Count="0" />
-      <LineId Id="394" Count="0" />
-      <LineId Id="406" Count="2" />
-      <LineId Id="253" Count="0" />
-      <LineId Id="199" Count="0" />
-      <LineId Id="404" Count="0" />
-      <LineId Id="317" Count="0" />
-      <LineId Id="257" Count="0" />
-      <LineId Id="203" Count="0" />
-      <LineId Id="395" Count="0" />
-      <LineId Id="200" Count="0" />
-      <LineId Id="196" Count="0" />
-      <LineId Id="352" Count="0" />
-      <LineId Id="201" Count="0" />
-      <LineId Id="10" Count="0" />
-      <LineId Id="108" Count="0" />
-      <LineId Id="140" Count="0" />
-      <LineId Id="191" Count="0" />
-      <LineId Id="409" Count="6" />
-      <LineId Id="43" Count="0" />
-      <LineId Id="50" Count="0" />
-      <LineId Id="318" Count="4" />
-      <LineId Id="419" Count="0" />
-      <LineId Id="323" Count="1" />
-      <LineId Id="416" Count="2" />
-      <LineId Id="325" Count="0" />
-      <LineId Id="14" Count="0" />
-      <LineId Id="260" Count="0" />
-      <LineId Id="23" Count="0" />
-      <LineId Id="25" Count="0" />
-      <LineId Id="326" Count="1" />
-      <LineId Id="277" Count="0" />
-      <LineId Id="279" Count="0" />
-      <LineId Id="293" Count="0" />
-      <LineId Id="32" Count="0" />
-      <LineId Id="262" Count="0" />
-      <LineId Id="95" Count="0" />
-      <LineId Id="97" Count="0" />
-      <LineId Id="240" Count="0" />
-      <LineId Id="128" Count="0" />
-      <LineId Id="405" Count="0" />
-      <LineId Id="3" Count="0" />
-      <LineId Id="173" Count="0" />
-    </LineIds>
-    <LineIds Name="fb_TempBus4F.ac99_Doku">
-      <LineId Id="1" Count="1" />
-      <LineId Id="12" Count="0" />
-      <LineId Id="9" Count="1" />
-      <LineId Id="13" Count="0" />
-      <LineId Id="192" Count="1" />
-      <LineId Id="190" Count="0" />
-      <LineId Id="178" Count="0" />
-      <LineId Id="180" Count="9" />
-      <LineId Id="179" Count="0" />
-      <LineId Id="191" Count="0" />
-      <LineId Id="3" Count="1" />
-      <LineId Id="177" Count="0" />
-      <LineId Id="15" Count="0" />
-      <LineId Id="28" Count="2" />
-      <LineId Id="16" Count="11" />
-      <LineId Id="14" Count="0" />
-      <LineId Id="31" Count="0" />
-      <LineId Id="41" Count="0" />
-      <LineId Id="32" Count="0" />
-      <LineId Id="34" Count="0" />
-      <LineId Id="36" Count="0" />
-      <LineId Id="48" Count="0" />
-      <LineId Id="44" Count="0" />
-      <LineId Id="47" Count="0" />
-      <LineId Id="37" Count="3" />
-      <LineId Id="35" Count="0" />
-      <LineId Id="49" Count="0" />
-      <LineId Id="51" Count="0" />
-      <LineId Id="54" Count="2" />
-      <LineId Id="52" Count="1" />
-      <LineId Id="50" Count="0" />
-      <LineId Id="59" Count="0" />
-      <LineId Id="57" Count="0" />
-      <LineId Id="60" Count="0" />
-      <LineId Id="62" Count="0" />
-      <LineId Id="64" Count="0" />
-      <LineId Id="81" Count="2" />
-      <LineId Id="65" Count="7" />
-      <LineId Id="84" Count="2" />
-      <LineId Id="73" Count="0" />
-      <LineId Id="75" Count="2" />
-      <LineId Id="88" Count="0" />
-      <LineId Id="87" Count="0" />
-      <LineId Id="89" Count="0" />
-      <LineId Id="78" Count="2" />
-      <LineId Id="63" Count="0" />
-      <LineId Id="90" Count="2" />
-      <LineId Id="107" Count="0" />
-      <LineId Id="115" Count="2" />
-      <LineId Id="108" Count="0" />
-      <LineId Id="118" Count="0" />
-      <LineId Id="111" Count="1" />
-      <LineId Id="120" Count="0" />
-      <LineId Id="119" Count="0" />
-      <LineId Id="121" Count="0" />
-      <LineId Id="113" Count="1" />
-      <LineId Id="106" Count="0" />
-      <LineId Id="93" Count="2" />
-      <LineId Id="123" Count="0" />
-      <LineId Id="134" Count="2" />
-      <LineId Id="124" Count="6" />
-      <LineId Id="137" Count="2" />
-      <LineId Id="131" Count="2" />
-      <LineId Id="122" Count="0" />
-      <LineId Id="96" Count="2" />
-      <LineId Id="142" Count="0" />
-      <LineId Id="154" Count="0" />
-      <LineId Id="153" Count="0" />
-      <LineId Id="155" Count="0" />
-      <LineId Id="143" Count="6" />
-      <LineId Id="156" Count="2" />
-      <LineId Id="150" Count="2" />
-      <LineId Id="140" Count="0" />
-      <LineId Id="99" Count="2" />
-      <LineId Id="160" Count="0" />
-      <LineId Id="171" Count="2" />
-      <LineId Id="161" Count="6" />
-      <LineId Id="174" Count="2" />
-      <LineId Id="168" Count="2" />
-      <LineId Id="105" Count="0" />
-      <LineId Id="231" Count="0" />
-      <LineId Id="61" Count="0" />
-      <LineId Id="232" Count="0" />
-      <LineId Id="195" Count="35" />
-      <LineId Id="194" Count="0" />
-      <LineId Id="42" Count="1" />
-    </LineIds>
   </POU>
 </TcPlcObject>

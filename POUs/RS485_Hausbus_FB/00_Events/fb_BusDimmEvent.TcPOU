@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.15">
   <POU Name="fb_BusDimmEvent" Id="{0af3948f-e53b-42ef-a663-182ad8a04da5}" SpecialFunc="None">
     <Declaration><![CDATA[(*======================================================================================================================================*)
@@ -44,153 +44,69 @@ VAR
 	
 	sLastString				:STRING(255);
 	bNeedProcess			:BOOL;
+
+(* Ab 1.6.2.1 am Ende ergaenzte Variablen. *)
+    iMatch : INT;
+    aUpdateSeq : ARRAY[1..6] OF UDINT;
+    diActiveID : DINT;
+    iActiveInstID : INT;
+    lrDecoded : LREAL;
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[(* Automatische Fehlererkennung *)
-IF NOT I_bExecute
-	OR (I_diID = 0)
-	OR (I_iInstID = 0)
-THEN
-	iStartup := 0;
+      <ST><![CDATA[IF NOT I_bExecute OR I_bReset OR (I_diID <= 0) OR (I_iInstID <= 0) OR (I_iInstID > 32762) THEN
+    Q_bStartupDone := FALSE;
+    sLastString := '';
+    FOR i := 1 TO 6 DO
+        Q_iOut[i] := 0;
+    END_FOR
+    RETURN;
 END_IF
 
-(* Warten, ob der String sich geändert hat*)
-bNeedProcess :=	(I_sReceivedString <> sLastString) 
-				AND (I_sReceivedString <> '');
+IF NOT Q_bStartupDone OR (I_diID <> diActiveID) OR (I_iInstID <> iActiveInstID) THEN
+    FOR i := 1 TO 6 DO
+        findString0[i] := F_RS485HB_TO_ASCII_RX(I_diID := I_diID,
+            I_iInstID := I_iInstID + i - 1, I_EnumHBUnitTX := E_EnumHBUnitTX.E_HB_UNIT_DIM,
+            I_EnumHBCmdRX := E_EnumHBCmdRX.E_HB_CMD_rSTATUS, I_iP1 := 0);
+    END_FOR
+    diActiveID := I_diID;
+    iActiveInstID := I_iInstID;
+    sLastString := '';
+    Q_bStartupDone := TRUE;
+END_IF
 
-CASE iStartup OF 
-(*=====================================*)
-0 :	(* INIT *)
-	bStartupDone := FALSE;
-	bStartupStart := FALSE;
-	bNeedProcess := FALSE;
-	sLastString := '';
-	
-	FOR i := 1 TO 6 BY 1 DO
-		
-		Q_iOut[i] := 0;
-		
-	END_FOR	
-	
-	IF I_bExecute
-		AND NOT bStartupDone
-		AND NOT I_bReset
-		AND (I_diID <> 0)
-		AND (I_iInstID <>0)
-	THEN
-		i := 1;
-		bStartupStart := TRUE;
-		iStartup := iStartup +10;
-	END_IF
-	
-(*=====================================*)
-10 :(* String vorbereiten *)	
-		
-	FOR i := 1 TO 6 BY 1 DO
-		findString0[i] := F_RS485HB_TO_ASCII_RX(
-							I_diID			:= I_diID, 
-							I_iInstID		:= I_iInstID+i-1,	
-							I_EnumHBUnitTX	:= E_EnumHBUnitTX.E_HB_UNIT_DIM, 	
-							I_EnumHBCmdRX	:= E_EnumHBCmdRX.E_HB_CMD_rSTATUS , 
-							I_iP1			:= 0);
-	END_FOR
-	
-	
-	IF i >= 6 THEN
-		bStartupStart := FALSE;
-		iStartup := 999;
-	END_IF
-	
-(*=====================================*)
-999 :(* READY *)
-	bStartupDone := TRUE;
-	
-	IF I_bReset 
-	THEN
-		iStartup := 0;
-	ELSE
-		IF bNeedProcess
-		THEN
-			FOR i := 1 TO 6 BY 1 DO					
-				iFindString[i] :=	FIND(I_sReceivedString,findString0[i]);
-			
-				IF iFindString[i]>0
-				THEN
-					startPos[i] := iFindString[i]; // Position des Suchstrings       
-					(*Dimmer steht direkt nach dem Suchstring*)
-					startPos[i] := startPos[i] + LEN(findString0[i]); (*Startposition für Temperatur*)
-					(* Dimmer bis zum nächsten Komma oder Ende auslesen (maximal 6 Zeichen: z.B. 100)*)
-					Q_iOut[i] := STRING_TO_INT(MID(I_sReceivedString, 3, startPos[i]));
-				END_IF
-			END_FOR	
-			sLastString :=	I_sReceivedString;	(* Letzten String Speichern *)
-		END_IF
-	END_IF
-END_CASE
+IF I_sReceivedString = sLastString THEN
+    RETURN;
+END_IF
+sLastString := I_sReceivedString;
+IF sLastString = '' THEN
+    RETURN;
+END_IF
 
-Q_bStartupDone := bStartupDone;]]></ST>
+FOR i := 1 TO 6 DO
+    iMatch := FIND(sLastString, findString0[i]);
+    IF (findString0[i] <> '') AND (iMatch > 0) AND (iMatch <= 2) THEN
+        IF HB_TryReadNumber(I_sFrame := sLastString, I_iStart := iMatch + LEN(findString0[i]),
+            I_bDecimal := FALSE, Q_lrValue => lrDecoded)
+            AND (lrDecoded >= 0.0) AND (lrDecoded <= 100.0)
+        THEN
+            Q_iOut[i] := LREAL_TO_INT(lrDecoded);
+            aUpdateSeq[i] := aUpdateSeq[i] + 1;
+        END_IF
+        EXIT;
+    END_IF
+END_FOR]]></ST>
     </Implementation>
-    <LineIds Name="fb_BusDimmEvent">
-      <LineId Id="163" Count="0" />
-      <LineId Id="410" Count="0" />
-      <LineId Id="617" Count="0" />
-      <LineId Id="935" Count="0" />
-      <LineId Id="498" Count="1" />
-      <LineId Id="497" Count="0" />
-      <LineId Id="744" Count="3" />
-      <LineId Id="500" Count="0" />
-      <LineId Id="309" Count="0" />
-      <LineId Id="429" Count="0" />
-      <LineId Id="417" Count="0" />
-      <LineId Id="442" Count="2" />
-      <LineId Id="866" Count="4" />
-      <LineId Id="873" Count="0" />
-      <LineId Id="815" Count="0" />
-      <LineId Id="425" Count="1" />
-      <LineId Id="414" Count="0" />
-      <LineId Id="661" Count="0" />
-      <LineId Id="610" Count="0" />
-      <LineId Id="936" Count="0" />
-      <LineId Id="415" Count="0" />
-      <LineId Id="501" Count="0" />
-      <LineId Id="493" Count="0" />
-      <LineId Id="416" Count="0" />
-      <LineId Id="411" Count="0" />
-      <LineId Id="431" Count="0" />
-      <LineId Id="430" Count="0" />
-      <LineId Id="412" Count="0" />
-      <LineId Id="433" Count="0" />
-      <LineId Id="458" Count="0" />
-      <LineId Id="943" Count="4" />
-      <LineId Id="451" Count="0" />
-      <LineId Id="468" Count="0" />
-      <LineId Id="503" Count="0" />
-      <LineId Id="937" Count="0" />
-      <LineId Id="502" Count="0" />
-      <LineId Id="494" Count="0" />
-      <LineId Id="463" Count="0" />
-      <LineId Id="457" Count="0" />
-      <LineId Id="504" Count="0" />
-      <LineId Id="456" Count="0" />
-      <LineId Id="469" Count="0" />
-      <LineId Id="471" Count="0" />
-      <LineId Id="495" Count="0" />
-      <LineId Id="654" Count="2" />
-      <LineId Id="653" Count="0" />
-      <LineId Id="749" Count="2" />
-      <LineId Id="770" Count="1" />
-      <LineId Id="878" Count="0" />
-      <LineId Id="880" Count="0" />
-      <LineId Id="882" Count="4" />
-      <LineId Id="888" Count="0" />
-      <LineId Id="890" Count="0" />
-      <LineId Id="773" Count="0" />
-      <LineId Id="703" Count="0" />
-      <LineId Id="657" Count="0" />
-      <LineId Id="434" Count="0" />
-      <LineId Id="197" Count="0" />
-      <LineId Id="199" Count="0" />
-    </LineIds>
+    <Method Name="ChannelRevision" Id="{38b2144b-4aba-4caf-bad8-d3c8b900ab56}">
+      <Declaration><![CDATA[METHOD INTERNAL ChannelRevision : UDINT
+VAR_INPUT
+    iChannel : INT;
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[IF (iChannel >= 1) AND (iChannel <= 6) THEN
+    ChannelRevision := aUpdateSeq[iChannel];
+END_IF]]></ST>
+      </Implementation>
+    </Method>
   </POU>
 </TcPlcObject>

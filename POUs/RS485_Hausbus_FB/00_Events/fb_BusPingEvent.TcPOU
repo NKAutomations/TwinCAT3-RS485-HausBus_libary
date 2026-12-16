@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.16">
   <POU Name="fb_BusPingEvent" Id="{b07ed474-f0db-45c9-bf2c-2641b67dcd51}" SpecialFunc="None">
     <Declaration><![CDATA[(*======================================================================================================================================*)
@@ -49,104 +49,39 @@ VAR
 	bNeedProcess			:BOOL;
 	
 	tofVerz					:tof;
+
+(* Ab 1.6.2.1 am Ende ergaenzte Variablen. *)
+    diActiveID : DINT;
+    iMatch : INT;
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[
-(* Automatische Fehlererkennung *)
-IF NOT I_bExecute
-	OR (I_diID = 0)
-THEN
-	iStartup := 0;
+      <ST><![CDATA[IF NOT I_bExecute OR I_bReset OR (I_diID <= 0) THEN
+    diActiveID := 0;
+    sLastString := '';
+    Q_bOut := FALSE;
+    Q_bStartupDone := FALSE;
+    Q_sLastUpdate := '';
+ELSE
+    IF diActiveID <> I_diID THEN
+        findString0 := CONCAT(F_RS485HB_TO_ASCII_RX_PING(I_diID := I_diID), '.');
+        diActiveID := I_diID;
+        sLastString := '';
+    END_IF
+    Q_bStartupDone := LEN(findString0) > 1;
+    IF I_sReceivedString <> sLastString THEN
+        iMatch := FIND(I_sReceivedString, findString0);
+        Q_bOut := Q_bStartupDone AND (I_sReceivedString <> '')
+            AND (iMatch > 0) AND (iMatch <= 2);
+        IF Q_bOut THEN
+            Q_sLastUpdate := sGlobClock_SMH;
+        END_IF
+        sLastString := I_sReceivedString;
+    END_IF
 END_IF
 
-(* Warten, ob der String sich geändert hat*)
-bNeedProcess :=	(I_sReceivedString <> sLastString) 
-				AND (I_sReceivedString <> '');
-
-CASE iStartup OF 
-(*=====================================*)
-0 :	(* INIT *)
-	bStartupDone := FALSE;
-	bStartupStart := FALSE;
-	Q_bOut := FALSE;
-	bNeedProcess := FALSE;
-	sLastString := '';
-	
-	IF I_bExecute
-		AND NOT bStartupDone
-		AND NOT I_bReset
-		AND (I_diID <> 0)
-	THEN
-		bStartupStart := TRUE;
-		iStartup := iStartup +10;
-	END_IF
-	
-(*=====================================*)
-10 :(* String vorbereiten *)	
-	
-	findString0 := F_RS485HB_TO_ASCII_RX_PING(
-						I_diID			:= I_diID);
-						
-	iStartup := 999;
-	
-(*=====================================*)
-999 :(* READY *)
-	bStartupDone := TRUE;
-	
-	IF I_bReset
-	THEN
-		iStartup := 0;
-	ELSE
-		IF bNeedProcess
-		THEN
-			IF 	FIND(I_sReceivedString,findString0) >0 
-			THEN
-				Q_sLastUpdate :=	sGlobClock_SMH;	(* Globale Uhrzeit SMH nur bei Ping vorhanden*)
-				Q_bOut := TRUE;
-			ELSE
-				Q_bOut := FALSE;
-			END_IF
-			
-			sLastString :=	I_sReceivedString;	(* Letzten String Speichern *)
-		ELSE
-			(* Neu: Wenn Leerstring, soll zurückgesetzt werden sonst gibt es keinen Flankenwechsel *)
-			IF (I_sReceivedString = '') 
-			THEN
-				Q_bOut := FALSE;
-			END_IF
-		END_IF
-	END_IF
-	
-END_CASE
-
-Q_bStartupDone := bStartupDone;
-
-(*=====================================*)
-(* Zeitmessung zwischen den Updates *)
-fbtimeDiff(
-	I_bStart:= 			Q_bOut, 
-	I_bReset:= 			I_bReset, 
-	Q_tDiffTime=>		Q_tUpdate);]]></ST>
+fbtimeDiff(I_bStart := Q_bOut, I_bReset := NOT I_bExecute OR I_bReset,
+    Q_tDiffTime => Q_tUpdate);]]></ST>
     </Implementation>
-    <LineIds Name="fb_BusPingEvent">
-      <LineId Id="1207" Count="3" />
-      <LineId Id="1212" Count="6" />
-      <LineId Id="1458" Count="0" />
-      <LineId Id="1220" Count="12" />
-      <LineId Id="1234" Count="6" />
-      <LineId Id="1266" Count="0" />
-      <LineId Id="1357" Count="1" />
-      <LineId Id="1400" Count="0" />
-      <LineId Id="1267" Count="11" />
-      <LineId Id="1284" Count="8" />
-      <LineId Id="1450" Count="0" />
-      <LineId Id="1455" Count="0" />
-      <LineId Id="1451" Count="1" />
-      <LineId Id="1454" Count="0" />
-      <LineId Id="1453" Count="0" />
-      <LineId Id="1293" Count="11" />
-      <LineId Id="534" Count="0" />
-    </LineIds>
   </POU>
 </TcPlcObject>

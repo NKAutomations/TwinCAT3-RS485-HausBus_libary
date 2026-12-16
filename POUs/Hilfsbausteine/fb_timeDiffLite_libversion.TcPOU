@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.15">
   <POU Name="fb_timeDiffLite_libversion" Id="{c07171d1-5f86-476d-b836-6c646ec75bde}" SpecialFunc="None">
     <Declaration><![CDATA[(*======================================================================================================================================*)
@@ -23,55 +23,27 @@ VAR
 	rTrigStart:	R_TRIG;
 	rTrigStop:	R_TRIG;
 	bMem: BOOL;
-END_VAR]]></Declaration>
+
+(* Ab 1.6.2.1 am Ende ergaenzte Variablen. *)
+    tPrevious : TIME;
+    tNow : TIME;
+    bPrevious : BOOL;
+END_VAR
+]]></Declaration>
     <Implementation>
-      <ST><![CDATA[rTrigStart(CLK:=I_bStart);
-
-IF	I_bReset	
-THEN	
-	bMem := FALSE;
-	tStart:= T#0S;
-	tStop:=T#0S;
-ELSE
-	
-	IF	rTrigStart.Q	
-		AND bMem
-	THEN	
-		bMem := FALSE; 
-		tStart:= TIME();
-		Q_tDiffTime:=	tStart-tStop;
-	END_IF
-
-	IF	rTrigStart.Q
-		AND NOT bMem	
-	THEN	
-		bMem := TRUE;
-		tStop:=	TIME();
-	END_IF
+      <ST><![CDATA[rTrigStart(CLK := I_bStart AND NOT I_bReset);
+IF I_bReset THEN
+    bPrevious := FALSE;
+    tPrevious := T#0MS;
+    Q_tDiffTime := T#0MS;
+ELSIF rTrigStart.Q THEN
+    tNow := TIME();
+    IF bPrevious THEN
+        Q_tDiffTime := tNow - tPrevious;
+    END_IF
+    tPrevious := tNow;
+    bPrevious := TRUE;
 END_IF]]></ST>
     </Implementation>
-    <LineIds Name="fb_timeDiffLite_libversion">
-      <LineId Id="33" Count="0" />
-      <LineId Id="35" Count="1" />
-      <LineId Id="53" Count="0" />
-      <LineId Id="105" Count="0" />
-      <LineId Id="54" Count="0" />
-      <LineId Id="37" Count="1" />
-      <LineId Id="111" Count="0" />
-      <LineId Id="40" Count="0" />
-      <LineId Id="109" Count="0" />
-      <LineId Id="55" Count="0" />
-      <LineId Id="107" Count="0" />
-      <LineId Id="56" Count="0" />
-      <LineId Id="41" Count="1" />
-      <LineId Id="112" Count="0" />
-      <LineId Id="44" Count="0" />
-      <LineId Id="108" Count="0" />
-      <LineId Id="58" Count="0" />
-      <LineId Id="106" Count="0" />
-      <LineId Id="59" Count="0" />
-      <LineId Id="45" Count="0" />
-      <LineId Id="9" Count="0" />
-    </LineIds>
   </POU>
 </TcPlcObject>

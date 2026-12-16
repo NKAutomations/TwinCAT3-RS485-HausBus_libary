@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.16">
+  <POU Name="HB_TryReadNumber" Id="{429291ea-d8ea-43ff-876e-122eb9038553}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION HB_TryReadNumber : BOOL
+VAR_INPUT
+    I_sFrame   : STRING(255);
+    I_iStart   : INT;
+    I_bDecimal : BOOL;
+END_VAR
+VAR_OUTPUT
+    Q_lrValue : LREAL;
+END_VAR
+VAR
+    i               : INT;
+    byChar          : BYTE;
+    iDigitCount     : INT;
+    iFractionDigits : INT;
+    bFraction       : BOOL;
+    sNumber         : STRING(16);
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[HB_TryReadNumber := FALSE;
+Q_lrValue := 0.0;
+iDigitCount := 0;
+iFractionDigits := 0;
+bFraction := FALSE;
+sNumber := '';
+IF (I_iStart < 1) OR (I_iStart > LEN(I_sFrame)) THEN
+    RETURN;
+END_IF
+
+FOR i := I_iStart TO LEN(I_sFrame) DO
+    byChar := SINT_TO_BYTE(I_sFrame[i - 1]);
+    CASE byChar OF
+        16#30..16#39:
+            iDigitCount := iDigitCount + 1;
+            IF bFraction THEN
+                iFractionDigits := iFractionDigits + 1;
+            END_IF
+        16#2D, 16#2B:
+            IF i <> I_iStart THEN
+                RETURN;
+            END_IF
+        16#2E, 16#2C:
+            IF NOT I_bDecimal THEN
+                EXIT;
+            END_IF
+            IF bFraction OR (iDigitCount = 0) THEN
+                RETURN;
+            END_IF
+            bFraction := TRUE;
+            byChar := 16#2E;
+        16#FE:
+            IF i <> LEN(I_sFrame) THEN
+                RETURN;
+            END_IF
+            EXIT;
+        ELSE
+            RETURN;
+    END_CASE
+
+    IF LEN(sNumber) >= 16 THEN
+        RETURN;
+    END_IF
+    sNumber := CONCAT(sNumber, F_ToCHR(byChar));
+END_FOR
+
+IF (iDigitCount = 0) OR (bFraction AND (iFractionDigits = 0)) THEN
+    RETURN;
+END_IF
+Q_lrValue := STRING_TO_LREAL(sNumber);
+HB_TryReadNumber := TRUE;]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

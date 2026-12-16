@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.15">
   <POU Name="fb_RS485Logger" Id="{df597eda-03f7-4900-b7b4-e63608de5e06}" SpecialFunc="None">
     <Declaration><![CDATA[(*======================================================================================================================================*)
@@ -43,77 +43,73 @@ VAR
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[(*============================================================================================*)
-(* Reset Log Buffer - leert das komplette Array *)
-IF I_bReset
-THEN
-	FOR i := 1 TO 50 BY 1 DO
-		Q_asLogBuffer[i] := '';
-	END_FOR
-	iLogCount := 0;
-	sTxLast := '';
-	sRxLast := '';
-	RETURN;
+      <ST><![CDATA[IF I_bReset THEN
+    FOR i := 1 TO 50 DO
+        Q_asLogBuffer[i] := '';
+    END_FOR
+    Q_iLogCount := 0;
+    Q_iLogIndex := 0;
+    sTxLast := '';
+    sRxLast := '';
+    RETURN;
 END_IF
 
-(*============================================================================================*)
-(* Logging deaktiviert - nur schreiben pausieren *)
-IF NOT I_bExecute
-THEN
-	RETURN;
+IF NOT I_bExecute THEN
+    sTxLast := '';
+    sRxLast := '';
+    RETURN;
 END_IF
 
-(*============================================================================================*)
-(* TX Telegramm Logging *)
-IF I_sTxTelegram <> '' 
-	AND I_sTxTelegram <> sTxLast
-THEN
-	(* Alle Zeilen nach unten verschieben - rückwärts von 199 bis 1 *)
-	FOR h := 49 TO 1 BY -1 DO
-		Q_asLogBuffer[h + 1] := Q_asLogBuffer[h];
-	END_FOR
-	
-	(* Neuer Eintrag oben *)
-	sLogEntry := CONCAT('TX: ', I_sTxTelegram);
-	Q_asLogBuffer[1] := sLogEntry;
-	sTxLast := I_sTxTelegram;
-	
-	(* Counter erhöhen, aber max. 200 *)
-	IF iLogCount < 50
-	THEN
-		iLogCount := iLogCount + 1;
-	END_IF
+IF (I_sTxTelegram <> '') AND (I_sTxTelegram <> sTxLast) THEN
+    AppendEvent(sDirection := 'TX', sReason := '', sTelegram := I_sTxTelegram);
+END_IF
+IF (I_sRxTelegram <> '') AND (I_sRxTelegram <> sRxLast) THEN
+    AppendEvent(sDirection := 'RX', sReason := '', sTelegram := I_sRxTelegram);
 END_IF
 
-(*============================================================================================*)
-(* RX Telegramm Logging *)
-IF I_sRxTelegram <> '' 
-	AND I_sRxTelegram <> sRxLast
-THEN
-	(* Alle Zeilen nach unten verschieben - rückwärts von 199 bis 1 *)
-	FOR h := 49 TO 1 BY -1 DO
-		Q_asLogBuffer[h + 1] := Q_asLogBuffer[h];
-	END_FOR
-	
-	(* Neuer Eintrag oben *)
-	sLogEntry := CONCAT('RX: ', I_sRxTelegram);
-	Q_asLogBuffer[1] := sLogEntry;
-	sRxLast := I_sRxTelegram;
-	
-	(* Counter erhöhen, aber max. 200 *)
-	IF iLogCount < 50
-	THEN
-		iLogCount := iLogCount + 1;
-	END_IF
-END_IF
-
-(*============================================================================================*)
-(* Output Parameter aktualisieren *)
-Q_iLogCount := iLogCount;]]></ST>
+sTxLast := I_sTxTelegram;
+sRxLast := I_sRxTelegram;]]></ST>
     </Implementation>
-    <LineIds Name="fb_RS485Logger">
-      <LineId Id="274" Count="65" />
-      <LineId Id="9" Count="0" />
-    </LineIds>
+    <Method Name="AppendEvent" Id="{7e9fd211-f9cd-4bc3-8153-5f5c2f335d95}">
+      <Declaration><![CDATA[METHOD INTERNAL AppendEvent
+VAR_INPUT
+    sDirection : STRING(2);
+    sReason    : STRING(80);
+    sTelegram  : STRING(255);
+END_VAR
+VAR
+    sTime      : STRING(12);
+    sHeader    : STRING(110);
+    sPayload   : STRING(255);
+    nRoom      : INT;
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[// A direct event call records even two identical failures in consecutive scans.
+sHeader := CONCAT(sDirection, ': ');
+sTime := sGlobClock_SMH;
+IF sTime <> '' THEN
+    sHeader := CONCAT(sHeader, CONCAT(CONCAT('[', sTime), '] '));
+END_IF
+IF sReason <> '' THEN
+    sHeader := CONCAT(CONCAT(sHeader, sReason), ' | ');
+END_IF
+
+sPayload := sTelegram;
+IF sPayload = '' THEN
+    sPayload := '<keine Rohdaten>';
+END_IF
+
+// Keep the legacy STRING(255) display and mark shortened payloads.
+nRoom := 255 - LEN(sHeader);
+IF LEN(sPayload) > nRoom THEN
+    sPayload := CONCAT(LEFT(sPayload, nRoom - 3), '...');
+END_IF
+
+MEMMOVE(ADR(Q_asLogBuffer[2]), ADR(Q_asLogBuffer[1]), 49 * SIZEOF(Q_asLogBuffer[1]));
+Q_asLogBuffer[1] := CONCAT(sHeader, sPayload);
+Q_iLogCount := MIN(Q_iLogCount + 1, 50);
+Q_iLogIndex := 1;]]></ST>
+      </Implementation>
+    </Method>
   </POU>
 </TcPlcObject>

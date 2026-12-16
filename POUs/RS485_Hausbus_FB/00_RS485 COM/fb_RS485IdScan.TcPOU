@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.15">
   <POU Name="fb_RS485IdScan" Id="{626e2986-02cd-4da6-89a8-c21a082cde8a}" SpecialFunc="None">
     <Declaration><![CDATA[(*======================================================================================================================================*)
@@ -41,12 +41,18 @@ VAR
 	iStep				:INT;
 	tonWait				:ton;
 	rTrigSearch			:r_trig;
+
+(* Ab 1.6.2.1 am Ende ergaenzte Variablen. *)
+    bMasterHandshake : BOOL;
+    bTxSubmitted : BOOL;
+    bAwaitReply : BOOL;
+    tonSendWait : TON;
 END_VAR
 ]]></Declaration>
     <Implementation>
       <ST><![CDATA[
-tonWait(
-	PT := I_tWait);
+tonWait(IN := (iStep = 3) AND bAwaitReply, PT := I_tWait);
+tonSendWait(IN := (iStep = 3) AND NOT bAwaitReply, PT := T#2S);
 	
 rTrigSearch(CLK:= I_bStartSearch, Q=> );
 
@@ -58,7 +64,7 @@ END_IF
 CASE iStep OF
 (*=========================================================================*)
 0:	Q_sState := 'INIT';
-	tonWait.IN := FALSE;
+	bAwaitReply := FALSE;
 	Q_bSend := FALSE;
 	diActId := I_diStartID;
 	Q_sSearchString := '';
@@ -67,7 +73,7 @@ CASE iStep OF
 	
 	IF rTrigSearch.Q
 		AND I_diStartID >0
-		AND I_diMaxID >0
+		AND I_diMaxID >= I_diStartID
 	THEN
 		FOR i := 1 TO cMaxScanIDs BY 1 DO 
 			Q_sIDList[i] := 0;
@@ -78,7 +84,7 @@ CASE iStep OF
 	
 (*=========================================================================*)
 1:	Q_bSend := FALSE;
-	tonWait.IN := FALSE;
+	bAwaitReply := FALSE;
 	
 	IF diActId <= I_diMaxID
 	THEN		
@@ -100,7 +106,9 @@ CASE iStep OF
 	
 (*=========================================================================*)
 3:	Q_sState := 'Suchen Aktiv';
-	tonWait.IN := TRUE;
+	IF NOT bMasterHandshake OR bTxSubmitted THEN
+    bAwaitReply := TRUE;
+END_IF
 	Q_bSend := TRUE;
 	
 	fbPingEvent(
@@ -109,12 +117,12 @@ CASE iStep OF
 		I_bReset:= ,
 		Q_bOut=> );
 		
-	IF fbPingEvent.Q_bOut
+	IF bAwaitReply AND fbPingEvent.Q_bOut
 	THEN
 		Q_bSend := FALSE;
 		iStep := iStep +1;
 	ELSIF
-		tonWait.Q
+		tonWait.Q OR tonSendWait.Q
 	THEN
 		Q_bSend := FALSE;
 		IF diActId <I_diMaxID
@@ -128,8 +136,9 @@ CASE iStep OF
 	
 (*=========================================================================*)
 4:	(* Teilnehmer gefunden ! *)
+Q_iCnt := iArrIdx;
 	Q_sState := 'Teilnehmer gefunden!';
-	tonWait.IN := FALSE;	
+	bAwaitReply := FALSE;	
 	Q_bSend := FALSE;
 	Q_sIDList[iArrIdx] := diActId;
 	
@@ -171,103 +180,15 @@ CASE iStep OF
 	END_IF
 END_CASE]]></ST>
     </Implementation>
-    <LineIds Name="fb_RS485IdScan">
-      <LineId Id="19" Count="1" />
-      <LineId Id="75" Count="0" />
-      <LineId Id="83" Count="0" />
-      <LineId Id="87" Count="0" />
-      <LineId Id="240" Count="0" />
-      <LineId Id="239" Count="0" />
-      <LineId Id="241" Count="0" />
-      <LineId Id="243" Count="0" />
-      <LineId Id="242" Count="0" />
-      <LineId Id="88" Count="0" />
-      <LineId Id="9" Count="0" />
-      <LineId Id="31" Count="0" />
-      <LineId Id="76" Count="0" />
-      <LineId Id="213" Count="0" />
-      <LineId Id="115" Count="0" />
-      <LineId Id="77" Count="0" />
-      <LineId Id="24" Count="0" />
-      <LineId Id="79" Count="0" />
-      <LineId Id="172" Count="0" />
-      <LineId Id="235" Count="0" />
-      <LineId Id="78" Count="0" />
-      <LineId Id="42" Count="0" />
-      <LineId Id="44" Count="0" />
-      <LineId Id="25" Count="0" />
-      <LineId Id="167" Count="3" />
-      <LineId Id="28" Count="0" />
-      <LineId Id="26" Count="0" />
-      <LineId Id="33" Count="0" />
-      <LineId Id="32" Count="0" />
-      <LineId Id="30" Count="0" />
-      <LineId Id="117" Count="0" />
-      <LineId Id="174" Count="0" />
-      <LineId Id="116" Count="0" />
-      <LineId Id="35" Count="0" />
-      <LineId Id="37" Count="0" />
-      <LineId Id="64" Count="1" />
-      <LineId Id="36" Count="0" />
-      <LineId Id="49" Count="0" />
-      <LineId Id="45" Count="0" />
-      <LineId Id="41" Count="0" />
-      <LineId Id="54" Count="0" />
-      <LineId Id="51" Count="0" />
-      <LineId Id="50" Count="0" />
-      <LineId Id="55" Count="2" />
-      <LineId Id="63" Count="0" />
-      <LineId Id="69" Count="1" />
-      <LineId Id="72" Count="0" />
-      <LineId Id="71" Count="0" />
-      <LineId Id="214" Count="0" />
-      <LineId Id="138" Count="1" />
-      <LineId Id="89" Count="3" />
-      <LineId Id="73" Count="0" />
-      <LineId Id="93" Count="1" />
-      <LineId Id="97" Count="0" />
-      <LineId Id="120" Count="0" />
-      <LineId Id="98" Count="0" />
-      <LineId Id="101" Count="2" />
-      <LineId Id="136" Count="0" />
-      <LineId Id="106" Count="2" />
-      <LineId Id="112" Count="0" />
-      <LineId Id="109" Count="1" />
-      <LineId Id="105" Count="0" />
-      <LineId Id="96" Count="0" />
-      <LineId Id="99" Count="0" />
-      <LineId Id="113" Count="0" />
-      <LineId Id="100" Count="0" />
-      <LineId Id="215" Count="0" />
-      <LineId Id="124" Count="0" />
-      <LineId Id="121" Count="0" />
-      <LineId Id="137" Count="0" />
-      <LineId Id="173" Count="0" />
-      <LineId Id="123" Count="0" />
-      <LineId Id="129" Count="0" />
-      <LineId Id="181" Count="1" />
-      <LineId Id="193" Count="0" />
-      <LineId Id="195" Count="1" />
-      <LineId Id="186" Count="1" />
-      <LineId Id="180" Count="0" />
-      <LineId Id="133" Count="0" />
-      <LineId Id="135" Count="0" />
-      <LineId Id="127" Count="0" />
-      <LineId Id="188" Count="0" />
-      <LineId Id="190" Count="0" />
-      <LineId Id="189" Count="0" />
-      <LineId Id="198" Count="0" />
-      <LineId Id="216" Count="0" />
-      <LineId Id="197" Count="0" />
-      <LineId Id="191" Count="0" />
-      <LineId Id="223" Count="6" />
-      <LineId Id="219" Count="0" />
-      <LineId Id="230" Count="0" />
-      <LineId Id="220" Count="2" />
-      <LineId Id="231" Count="1" />
-      <LineId Id="234" Count="0" />
-      <LineId Id="233" Count="0" />
-      <LineId Id="23" Count="0" />
-    </LineIds>
+    <Method Name="SetMasterProgress" Id="{eef01ad4-6b42-46e8-92d3-83f19489d060}">
+      <Declaration><![CDATA[METHOD INTERNAL SetMasterProgress
+VAR_INPUT
+    bCompleted : BOOL;
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[bMasterHandshake := TRUE;
+bTxSubmitted := bCompleted;]]></ST>
+      </Implementation>
+    </Method>
   </POU>
 </TcPlcObject>

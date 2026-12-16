@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.15">
   <POU Name="fb_BusTasterAdvancedEvent_4F" Id="{95d2ddfe-16d1-4a2e-bed4-0dd8dbce7178}" SpecialFunc="None">
     <Declaration><![CDATA[(*======================================================================================================================================*)
@@ -53,193 +53,77 @@ VAR
 	iStartup				:INT;
 	sLastString				:STRING(255);
 	bNeedProcess			:BOOL;
+
+(* Ab 1.6.2.1 am Ende ergaenzte Variablen. *)
+    diActiveID : DINT;
+    iActiveInstID : INT;
+    bNewFrame : BOOL;
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[(* Automatische Fehlererkennung *)
-IF NOT I_bExecute
-	OR (I_diID = 0)
-	OR (I_iInstID = 0)
+      <ST><![CDATA[IF NOT I_bExecute OR I_bReset OR (I_diID <= 0) OR (I_iInstID <= 0)
+    OR (I_iInstID > 32763)
 THEN
-	iStartup := 0;
+    Q_bStartupDone := FALSE;
+    sLastString := '';
+    FOR i := 1 TO 4 DO
+        Q_bOut[i] := FALSE;
+        tonFaultInput[i](IN := FALSE, PT := I_tFaultDetectTime);
+    END_FOR
+    RETURN;
 END_IF
 
-(* Warten, ob der String sich geändert hat*)
-bNeedProcess :=	(I_sReceivedString <> sLastString) 
-				AND (I_sReceivedString <> '');
+// The legacy address patterns can be adopted without clearing held inputs.
+IF (diActiveID = 0) AND Q_bStartupDone THEN
+    IF findString0[1] = F_RS485HB_TO_ASCII_RX(I_diID := I_diID, I_iInstID := I_iInstID + 1,
+        I_EnumHBUnitTX := E_EnumHBUnitTX.E_HB_UNIT_BTN,
+        I_EnumHBCmdRX := E_EnumHBCmdRX.E_HB_CMD_STATUS, I_iP1 := 0)
+    THEN
+        diActiveID := I_diID;
+        iActiveInstID := I_iInstID;
+    END_IF
+END_IF
 
-CASE iStartup OF 
-(*=====================================*)
-0 :	(* INIT *)
-	bStartupDone := FALSE;
-	bStartupStart := FALSE;
-	bNeedProcess := FALSE;
-	sLastString := '';
-	
-	FOR i := 1 TO 4 BY 1 DO
-		
-		Q_bOut[i] := FALSE;
-		
-		tonFaultInput[i](
-			IN := FALSE);
-	END_FOR	
-	
-	IF I_bExecute
-		AND NOT bStartupDone
-		AND NOT I_bReset
-		AND (I_diID <> 0)
-		AND (I_iInstID <>0)
-	THEN
-		i := 1;
-		bStartupStart := TRUE;
-		iStartup := iStartup +10;
-	END_IF
-	
-(*=====================================*)
-10 :(* String vorbereiten *)	
-	
-	FOR i := 1 TO 4 BY 1 DO
-		findString0[i] := F_RS485HB_TO_ASCII_RX(
-								I_diID			:= I_diID, 
-								I_iInstID		:= I_iInstID+i,	
-								I_EnumHBUnitTX	:= E_EnumHBUnitTX.E_HB_UNIT_BTN, 	
-								I_EnumHBCmdRX	:= E_EnumHBCmdRX.E_HB_CMD_STATUS , 
-								I_iP1			:= 0);
-		
-		findString1[i] := F_RS485HB_TO_ASCII_RX(
-								I_diID			:= I_diID, 
-								I_iInstID		:= I_iInstID+i,	
-								I_EnumHBUnitTX	:= E_EnumHBUnitTX.E_HB_UNIT_BTN, 	
-								I_EnumHBCmdRX	:= E_EnumHBCmdRX.E_HB_CMD_STATUS , 
-								I_iP1			:= 1);
-			
-		findString2[i] := F_RS485HB_TO_ASCII_RX(
-								I_diID			:= I_diID, 
-								I_iInstID		:= I_iInstID+i,	
-								I_EnumHBUnitTX	:= E_EnumHBUnitTX.E_HB_UNIT_BTN, 	
-								I_EnumHBCmdRX	:= E_EnumHBCmdRX.E_HB_CMD_rSTATUS , 
-								I_iP1			:= 0);
-		
-		findString3[i] := F_RS485HB_TO_ASCII_RX(
-								I_diID			:= I_diID, 
-								I_iInstID		:= I_iInstID+i,	
-								I_EnumHBUnitTX	:= E_EnumHBUnitTX.E_HB_UNIT_BTN, 	
-								I_EnumHBCmdRX	:= E_EnumHBCmdRX.E_HB_CMD_rSTATUS , 
-								I_iP1			:= 1);
-	END_FOR
-	
-	IF i >= 4 THEN
-		bStartupStart := FALSE;
-		iStartup := 999;
-	END_IF
-	
-(*=====================================*)
-999 :(* READY *)
-	bStartupDone := TRUE;
-	
-	IF I_bReset 
-	THEN
-		iStartup := 0;
-	ELSE
-		IF bNeedProcess
-		THEN
-			FOR i := 1 TO 4 BY 1 DO			
-				IF I_bFaultDetection
-				THEN
-					tonFaultInput[i](
-						IN := Q_bOut[i],
-						PT := I_tFaultDetectTime);
-				END_IF
-		
-				IF ((FIND(I_sReceivedString,findString0[i]) <>0	(* Automatischer Status AUS*)
-					OR FIND(I_sReceivedString,findString2[i]) <>0)  (* Angeforderter Status AUS*)
-					AND Q_bOut[i])
-					OR ( tonFaultInput[i].Q
-						AND I_bFaultDetection)
-				THEN
-					Q_bOut[i] := FALSE;
-				ELSIF
-					((FIND(I_sReceivedString,findString1[i]) <>0 (* Automatischer Status EIN *)
-						OR FIND(I_sReceivedString,findString3[i]) <>0)	(* Angeforderter Status EIN*)
-					AND NOT Q_bOut[i])
-				THEN
-					Q_bOut[i] := TRUE;
-				END_IF
-			END_FOR
-				
-			sLastString :=	I_sReceivedString;	(* Letzten String Speichern *)
-		END_IF
-	END_IF
-	
-END_CASE
+IF NOT Q_bStartupDone OR (diActiveID <> I_diID) OR (iActiveInstID <> I_iInstID) THEN
+    diActiveID := I_diID;
+    iActiveInstID := I_iInstID;
+    sLastString := '';
+    FOR i := 1 TO 4 DO
+        Q_bOut[i] := FALSE;
+        tonFaultInput[i](IN := FALSE, PT := I_tFaultDetectTime);
+        findString0[i] := F_RS485HB_TO_ASCII_RX(I_diID := I_diID, I_iInstID := I_iInstID + i,
+            I_EnumHBUnitTX := E_EnumHBUnitTX.E_HB_UNIT_BTN,
+            I_EnumHBCmdRX := E_EnumHBCmdRX.E_HB_CMD_STATUS, I_iP1 := 0);
+        findString1[i] := F_RS485HB_TO_ASCII_RX(I_diID := I_diID, I_iInstID := I_iInstID + i,
+            I_EnumHBUnitTX := E_EnumHBUnitTX.E_HB_UNIT_BTN,
+            I_EnumHBCmdRX := E_EnumHBCmdRX.E_HB_CMD_STATUS, I_iP1 := 1);
+        findString2[i] := F_RS485HB_TO_ASCII_RX(I_diID := I_diID, I_iInstID := I_iInstID + i,
+            I_EnumHBUnitTX := E_EnumHBUnitTX.E_HB_UNIT_BTN,
+            I_EnumHBCmdRX := E_EnumHBCmdRX.E_HB_CMD_rSTATUS, I_iP1 := 0);
+        findString3[i] := F_RS485HB_TO_ASCII_RX(I_diID := I_diID, I_iInstID := I_iInstID + i,
+            I_EnumHBUnitTX := E_EnumHBUnitTX.E_HB_UNIT_BTN,
+            I_EnumHBCmdRX := E_EnumHBCmdRX.E_HB_CMD_rSTATUS, I_iP1 := 1);
+    END_FOR
+    Q_bStartupDone := TRUE;
+END_IF
 
-Q_bStartupDone := bStartupDone;]]></ST>
+bNewFrame := (I_sReceivedString <> '') AND (I_sReceivedString <> sLastString);
+sLastString := I_sReceivedString;
+FOR i := 1 TO 4 DO
+    IF bNewFrame THEN
+        IF (FIND(sLastString, findString0[i]) > 0) OR (FIND(sLastString, findString2[i]) > 0) THEN
+            Q_bOut[i] := FALSE;
+        ELSIF (FIND(sLastString, findString1[i]) > 0) OR (FIND(sLastString, findString3[i]) > 0) THEN
+            Q_bOut[i] := TRUE;
+        END_IF
+    END_IF
+    tonFaultInput[i](IN := I_bFaultDetection AND Q_bOut[i], PT := I_tFaultDetectTime);
+    IF tonFaultInput[i].Q THEN
+        // Restore the existing fallback for lost release telegrams.
+        Q_bOut[i] := FALSE;
+        tonFaultInput[i](IN := FALSE, PT := I_tFaultDetectTime);
+    END_IF
+END_FOR]]></ST>
     </Implementation>
-    <LineIds Name="fb_BusTasterAdvancedEvent_4F">
-      <LineId Id="163" Count="0" />
-      <LineId Id="410" Count="0" />
-      <LineId Id="543" Count="0" />
-      <LineId Id="845" Count="0" />
-      <LineId Id="498" Count="1" />
-      <LineId Id="497" Count="0" />
-      <LineId Id="718" Count="0" />
-      <LineId Id="716" Count="0" />
-      <LineId Id="715" Count="0" />
-      <LineId Id="717" Count="0" />
-      <LineId Id="500" Count="0" />
-      <LineId Id="309" Count="0" />
-      <LineId Id="429" Count="0" />
-      <LineId Id="417" Count="0" />
-      <LineId Id="442" Count="1" />
-      <LineId Id="714" Count="0" />
-      <LineId Id="761" Count="1" />
-      <LineId Id="427" Count="0" />
-      <LineId Id="419" Count="4" />
-      <LineId Id="413" Count="0" />
-      <LineId Id="425" Count="1" />
-      <LineId Id="414" Count="0" />
-      <LineId Id="612" Count="0" />
-      <LineId Id="539" Count="1" />
-      <LineId Id="415" Count="0" />
-      <LineId Id="501" Count="0" />
-      <LineId Id="493" Count="0" />
-      <LineId Id="416" Count="0" />
-      <LineId Id="411" Count="0" />
-      <LineId Id="431" Count="0" />
-      <LineId Id="430" Count="0" />
-      <LineId Id="412" Count="0" />
-      <LineId Id="827" Count="0" />
-      <LineId Id="458" Count="0" />
-      <LineId Id="839" Count="4" />
-      <LineId Id="447" Count="1" />
-      <LineId Id="833" Count="4" />
-      <LineId Id="451" Count="0" />
-      <LineId Id="851" Count="0" />
-      <LineId Id="853" Count="11" />
-      <LineId Id="852" Count="0" />
-      <LineId Id="468" Count="0" />
-      <LineId Id="503" Count="0" />
-      <LineId Id="502" Count="0" />
-      <LineId Id="494" Count="0" />
-      <LineId Id="463" Count="0" />
-      <LineId Id="457" Count="0" />
-      <LineId Id="504" Count="0" />
-      <LineId Id="456" Count="0" />
-      <LineId Id="469" Count="0" />
-      <LineId Id="471" Count="0" />
-      <LineId Id="495" Count="0" />
-      <LineId Id="584" Count="3" />
-      <LineId Id="650" Count="1" />
-      <LineId Id="654" Count="7" />
-      <LineId Id="865" Count="12" />
-      <LineId Id="673" Count="1" />
-      <LineId Id="719" Count="1" />
-      <LineId Id="608" Count="0" />
-      <LineId Id="470" Count="0" />
-      <LineId Id="492" Count="0" />
-      <LineId Id="434" Count="0" />
-      <LineId Id="197" Count="0" />
-      <LineId Id="199" Count="0" />
-    </LineIds>
   </POU>
 </TcPlcObject>

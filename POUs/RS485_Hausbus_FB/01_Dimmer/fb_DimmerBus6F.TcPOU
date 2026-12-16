@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.16">
   <POU Name="fb_DimmerBus6F" Id="{e00c08a7-7aa1-4c91-9b6b-5f9dae195386}" SpecialFunc="None">
     <Declaration><![CDATA[(*======================================================================================================================================*)
@@ -151,6 +151,17 @@ VAR
 	iAktivCnt				:INT;
 	
 	fbRS485HBStringBuilder	:fb_RS485HB_StringBuilder;
+
+(* Ab 1.6.2.1 am Ende ergaenzte Variablen. *)
+    aStatusBaseline : ARRAY[1..6] OF UDINT;
+    bAllStatusFresh : BOOL;
+    bStateCheckCorrected : BOOL;
+    iStatusMisses : INT;
+    sStateCheckError : STRING;
+    aRequestedDim : ARRAY[1..6] OF INT;
+    bRefreshOutputs : BOOL;
+    bStatusLogicKnown162 : BOOL;
+    bFinishLegacyStatus162 : BOOL;
 END_VAR]]></Declaration>
     <Implementation>
       <ST><![CDATA[(*///////////////////////////////////////////////////////////*)
@@ -175,7 +186,7 @@ fbUniHBComOperator(
 	I_bExecute:= 			I_stInput.bExecute
 							AND NOT r_TrigReset.Q, 
 	I_bPing:= 				fbBusPingEvent.Q_bOut, 
-	I_bPingCheck:=			I_bPingStart,
+	I_bPingCheck:=			I_bPingStart AND bCheckPing,
 	I_bEventStartupDone:= 	bEventStartupDone, 
 	I_bResetSendDone:= 		bResetDone,	 
 	I_bStartupDone:= 		bStartupDone, 
@@ -199,6 +210,8 @@ CASE fbUniHBComOperator.Q_EState OF
 (*///////////////////////////////////////////////////////////*)
 E_HB_Device_Init:
 		bStateCheckDone := FALSE;
+        bStateCheckCorrected := FALSE;
+        iStatusMisses := 0;
 		bEventStartupDone := FALSE;
 		bErrorStateCheck := FALSE;
 		Q_stOutput.sState 		:=	CONCAT(I_stInput.sName,'| ');
@@ -244,7 +257,7 @@ E_HB_Device_OP:
 		IF bErrorStateCheck
 		THEN
 			Q_stOutput.sState 		:=	CONCAT(I_stInput.sName,'| ');
-			Q_stOutput.sState		:=	CONCAT(Q_stOutput.sState, 'State Check Error- Dimmkanäle nach Failsafe möglicherweise nicht ausgeschaltet -> Reset Ausführen');
+			Q_stOutput.sState		:=	CONCAT(Q_stOutput.sState, sStateCheckError);
 		ELSE
 			Q_stOutput.sState 		:=	CONCAT(I_stInput.sName,'| ');
 			Q_stOutput.sState		:=	CONCAT(Q_stOutput.sState, fbUniHBComOperator.Q_sState);
@@ -257,6 +270,8 @@ END_CASE
 IF fbUniHBComOperator.Q_bActivateSend
 THEN
 	Q_sFiFoSend :=	sFiFoSend;
+ELSE
+	Q_sFiFoSend := '';
 END_IF
 	
 (*///////////////////////////////////////////////////////////*)
@@ -277,7 +292,7 @@ bDimmKanalAktiv := iAktivCnt <>0;
 (*///////////////////////////////////////////////////////////*)
 (* Outputs *)
 Q_stOutput.bCOM 		:=	fbUniHBComOperator.Q_bCom;
-Q_stOutput.bError 		:= 	fbUniHBComOperator.Q_bError
+Q_stOutput.bError 		:= 	fbUniHBComOperator.Q_bError OR fbRS485HBStringBuilder.Q_bError
 							OR bErrorStateCheck;
 Q_stOutput.bStartupDone	:=	fbUniHBComOperator.Q_bOP;
 Q_stOutput.dwChanges	:=	fbUniHBComOperator.Q_dwChanges;
@@ -368,11 +383,12 @@ tonStatusVerzFailSafe(
 tonStatusRecieveVerz(
 	PT := tStatusReceiveVerz);
 	
+aRequestedDim := I_stInput.iLED;
 cntchangesDimm := 0;
 
 FOR l := 1 TO 6 BY 1 DO
 	(* Dimmanforderung erkennen *)
-	IF iDimmMem[l] <> I_stInput.iLED[l]
+	IF iDimmMem[l] <> aRequestedDim[l]
 	THEN
 		cntChangesDimm := cntChangesDimm +1;
 	END_IF
@@ -395,6 +411,25 @@ ELSE
 	bErrorStateCheck := FALSE;
 END_IF
 	
+IF NOT bStatusLogicKnown162 THEN
+    bStatusLogicKnown162 := TRUE;
+    bFinishLegacyStatus162 := (iStepSet >= 30) AND (iStepSet <= 43);
+END_IF
+
+// An old status check lacks the per-channel response baseline of the new code.
+// Finish the slot handshake and abandon that check instead of replaying its correction.
+IF bFinishLegacyStatus162 THEN
+    IF I_bFiFoDone THEN
+        sFiFoSend := '';
+        fbRS485HBStringBuilder(I_bExecute := FALSE);
+        tonStatusRecieveVerz.IN := FALSE;
+        tonStatusVerzFailSafe.IN := FALSE;
+        bErrorStateCheck := FALSE;
+        bStateCheckDone := FALSE;
+        bFinishLegacyStatus162 := FALSE;
+        iStepSet := 0;
+    END_IF
+ELSE
 CASE iStepSet OF
 (*============================================================================================*)
 0:	(* INIT und warten auf Change *)
@@ -409,11 +444,11 @@ CASE iStepSet OF
 	
 	(* Änderungs- Anforderungen Prüfen*)
 	FOR e := 1 TO 6 BY 1 DO
-		IF cntChangesDimm<>0
+		IF (cntChangesDimm <> 0) OR bRefreshOutputs
 		THEN
 			(* Helligkeitanforderung Interne LEDs speichern *)
 			bSendeAnforderung := TRUE;
-			iDimmAnf[e] 	:= I_stInput.iLED[e];
+			iDimmAnf[e] 	:= aRequestedDim[e];
 		END_IF
 	END_FOR
 	
@@ -423,12 +458,15 @@ CASE iStepSet OF
 	THEN
 		IF bSendeAnforderung
 		THEN
-			(* Helligkeitsvorgaben speichern in Mem Arrays *)
+			bRefreshOutputs := FALSE;
+        (* Helligkeitsvorgaben speichern in Mem Arrays *)
 			FOR h := 1 TO 6 BY 1 DO
-				iDimmMem[h] := I_stInput.iLED[h];
+				iDimmMem[h] := iDimmAnf[h];
 			END_FOR
 			
 			bStateCheckDone := FALSE;
+        bStateCheckCorrected := FALSE;
+        iStatusMisses := 0;
 			
 			iStepSet := 10;
 		ELSE
@@ -489,6 +527,10 @@ CASE iStepSet OF
 	
 (*============================================================================================*)	
 30:	(* Status Prüfen *)	
+IF (NOT bStateCheck OR (cntChangesDimm <> 0)) AND (sFiFoSend = '') AND I_bFiFoDone THEN
+    fbRS485HBStringBuilder(I_bExecute := FALSE);
+    iStepSet := 0;
+ELSE
 		
 	fbRS485HBStringBuilder(
 		I_bExecute:= 		TRUE, 
@@ -503,7 +545,12 @@ CASE iStepSet OF
 	IF I_bFiFoDone
 		AND fbRS485HBStringBuilder.Q_bDone
 	THEN
-		sFiFoSend :=	sSendString;
+		IF sFiFoSend = '' THEN
+        FOR e := 1 TO 6 DO
+            aStatusBaseline[e] := fbBusDimmEvent.ChannelRevision(iChannel := e);
+        END_FOR
+    END_IF
+    sFiFoSend := sSendString;
 	END_IF
 	
 	IF NOT I_bFiFoDone
@@ -517,7 +564,9 @@ CASE iStepSet OF
 		iStepSet := 40;
 	END_IF
 	
-(*============================================================================================*)	
+(*============================================================================================*)
+END_IF
+
 40:	(* Warten bis nicht Busy *)	
 	
 	IF I_bFiFoDone
@@ -527,47 +576,52 @@ CASE iStepSet OF
 	END_IF
 
 (*============================================================================================*)	
-41:	(* Prüfen ob wirklich alle Kanäle aus sind *)	
+41: // Only responses newer than this query contribute to the decision.
+    tonStatusRecieveVerz.IN := TRUE;
+    bAllStatusFresh := TRUE;
+    cntStatusDimm := 0;
+    FOR e := 1 TO 6 DO
+        IF fbBusDimmEvent.ChannelRevision(iChannel := e) = aStatusBaseline[e] THEN
+            bAllStatusFresh := FALSE;
+        ELSIF fbBusDimmEvent.Q_iOut[e] = 0 THEN
+            cntStatusDimm := cntStatusDimm + 1;
+        END_IF
+    END_FOR
 
-	tonStatusRecieveVerz.IN := TRUE;
-	cntStatusDimm :=0;
-	
-	FOR e := 1 TO 6 BY 1 DO
-		IF fbBusDimmEvent.Q_iOut[e] = 0
-		THEN 
-			cntStatusDimm := cntStatusDimm +1;
-		END_IF
-	END_FOR
-	
-	(* Warten, dass auch wirklich empfangen wurde *)
-	IF tonStatusRecieveVerz.Q
-	THEN
-		tonStatusRecieveVerz.IN := FALSE;
-		
-		(* Anzahl der Ausgeschalteten Dimmer Kanäle prüfen *)
-		IF cntStatusDimm =6
-		THEN
-			bErrorStateCheck := FALSE;
-			tonStatusRecieveVerz.IN := FALSE;
-			bStateCheckDone := TRUE;
-			iStepSet := 0; (* alle Kanäle aus, kein fehler*)
-		ELSE
-			(* Dimmerkanäle nicht alle Aus, jetzt muss geprüft werden ob bereits Failsafe gesendet wurde *)
-			IF bErrorStateCheck
-			THEN
-				(* Failsafe hat nichts gebracht springe zurück in INIT mit Fehler -> Nur noch Reset kann hier helfen*)
-				bStateCheckDone := TRUE;
-				iStepSet := 0; 
-			ELSE
-				(* ERROR Failsafe und Ausschalten der Kanäle*)
-				bErrorStateCheck := TRUE;
-				iStepSet := iStepSet+1; 
-			END_IF
-		END_IF		
-	END_IF
-	
-(*============================================================================================*)
+    IF NOT bStateCheck OR (cntChangesDimm <> 0) THEN
+        tonStatusRecieveVerz.IN := FALSE;
+        iStepSet := 0;
+    ELSIF bAllStatusFresh THEN
+        tonStatusRecieveVerz.IN := FALSE;
+        IF cntStatusDimm = 6 THEN
+            bErrorStateCheck := FALSE;
+            bStateCheckDone := TRUE;
+            iStepSet := 0;
+        ELSIF bStateCheckCorrected THEN
+            bErrorStateCheck := TRUE;
+            sStateCheckError := 'Status: Dimmerkanal weiterhin aktiv';
+            bStateCheckDone := TRUE;
+            iStepSet := 0;
+        ELSE
+            bStateCheckCorrected := TRUE;
+            iStepSet := 42;
+        END_IF
+    ELSIF tonStatusRecieveVerz.Q THEN
+        tonStatusRecieveVerz.IN := FALSE;
+        iStatusMisses := iStatusMisses + 1;
+        IF iStatusMisses >= iMaxStateCheckErr THEN
+            bErrorStateCheck := TRUE;
+            sStateCheckError := 'Status: Antworten fehlen';
+            bStateCheckDone := TRUE;
+        END_IF
+        iStepSet := 0;
+    END_IF
+
 42:	(* Failsafe alle Kanäle nochmals ausschalten *)	
+IF (NOT bStateCheck OR (cntChangesDimm <> 0)) AND (sFiFoSend = '') AND I_bFiFoDone THEN
+    fbRS485HBStringBuilder(I_bExecute := FALSE);
+    iStepSet := 0;
+ELSE
 	
 	FOR e := 1 TO 6 BY 1 DO
 		fbRS485HBStringBuilder.I_iP1[e] :=0;
@@ -600,7 +654,9 @@ CASE iStepSet OF
 		iStepSet := iStepSet+1;
 	END_IF
 	
-(*============================================================================================*)	
+(*============================================================================================*)
+END_IF
+
 43:(* Warten bis nicht Busy *)	
 	IF I_bFiFoDone
 	THEN
@@ -608,8 +664,10 @@ CASE iStepSet OF
 		
 		tonStatusVerzFailSafe.IN := TRUE;
 		
-		IF tonStatusVerzFailSafe.Q
-		THEN
+		IF NOT bStateCheck OR (cntChangesDimm <> 0) THEN
+        tonStatusVerzFailSafe.IN := FALSE;
+        iStepSet := 0;
+    ELSIF tonStatusVerzFailSafe.Q THEN
 			tonStatusVerzFailSafe.IN := FALSE;
 			iStepSet := 30; (* Status nochmal prüfen *)
 		END_IF
@@ -754,8 +812,9 @@ CASE iStepSet OF
 				iStepSet := 116;
 			ELSE
 				bStartupDone := TRUE;
-				tonStepStartup.IN := FALSE;
-				iStepSet := 10;
+        bRefreshOutputs := TRUE;
+        tonStepStartup.IN := FALSE;
+        iStepSet := 0;
 			END_IF
 			
 		END_IF
@@ -805,11 +864,13 @@ CASE iStepSet OF
 		THEN
 			bStartupDone := TRUE;
 			tonStepStartup.IN := FALSE;
-			iStepSet := 10;	(* Anschließend noch einmal die Eingangs Helligkeit setzen *)
+			bRefreshOutputs := TRUE;
+        iStepSet := 0;
 		END_IF
 	END_IF	
 
 END_CASE
+END_IF
 
 (*bErrorSet := fbRS485SendCmd.Q_bError;*)]]></ST>
       </Implementation>
@@ -1106,548 +1167,5 @@ END_CASE
 		]]></ST>
       </Implementation>
     </Action>
-    <LineIds Name="fb_DimmerBus6F">
-      <LineId Id="2349" Count="2" />
-      <LineId Id="2353" Count="0" />
-      <LineId Id="2586" Count="1" />
-      <LineId Id="2582" Count="0" />
-      <LineId Id="2575" Count="0" />
-      <LineId Id="2593" Count="1" />
-      <LineId Id="2588" Count="0" />
-      <LineId Id="2584" Count="0" />
-      <LineId Id="2589" Count="1" />
-      <LineId Id="2592" Count="0" />
-      <LineId Id="2576" Count="0" />
-      <LineId Id="2477" Count="0" />
-      <LineId Id="2479" Count="0" />
-      <LineId Id="2483" Count="1" />
-      <LineId Id="2585" Count="0" />
-      <LineId Id="2485" Count="0" />
-      <LineId Id="3218" Count="0" />
-      <LineId Id="2486" Count="1" />
-      <LineId Id="2931" Count="0" />
-      <LineId Id="2489" Count="1" />
-      <LineId Id="2524" Count="0" />
-      <LineId Id="2491" Count="4" />
-      <LineId Id="2499" Count="0" />
-      <LineId Id="2496" Count="1" />
-      <LineId Id="1315" Count="0" />
-      <LineId Id="2501" Count="0" />
-      <LineId Id="2533" Count="0" />
-      <LineId Id="2531" Count="0" />
-      <LineId Id="2498" Count="0" />
-      <LineId Id="2541" Count="0" />
-      <LineId Id="2537" Count="0" />
-      <LineId Id="2542" Count="0" />
-      <LineId Id="3506" Count="0" />
-      <LineId Id="2605" Count="0" />
-      <LineId Id="3361" Count="0" />
-      <LineId Id="2606" Count="0" />
-      <LineId Id="2819" Count="1" />
-      <LineId Id="2530" Count="0" />
-      <LineId Id="2538" Count="0" />
-      <LineId Id="2535" Count="0" />
-      <LineId Id="2596" Count="1" />
-      <LineId Id="2564" Count="0" />
-      <LineId Id="2603" Count="0" />
-      <LineId Id="2565" Count="1" />
-      <LineId Id="2536" Count="0" />
-      <LineId Id="2534" Count="0" />
-      <LineId Id="2539" Count="1" />
-      <LineId Id="2555" Count="4" />
-      <LineId Id="2543" Count="2" />
-      <LineId Id="2560" Count="0" />
-      <LineId Id="2602" Count="0" />
-      <LineId Id="2561" Count="1" />
-      <LineId Id="2548" Count="0" />
-      <LineId Id="2547" Count="0" />
-      <LineId Id="2550" Count="0" />
-      <LineId Id="2546" Count="0" />
-      <LineId Id="2570" Count="0" />
-      <LineId Id="2568" Count="1" />
-      <LineId Id="2549" Count="0" />
-      <LineId Id="2551" Count="2" />
-      <LineId Id="3351" Count="2" />
-      <LineId Id="3358" Count="1" />
-      <LineId Id="3355" Count="2" />
-      <LineId Id="3354" Count="0" />
-      <LineId Id="2572" Count="0" />
-      <LineId Id="2528" Count="0" />
-      <LineId Id="2574" Count="0" />
-      <LineId Id="1310" Count="1" />
-      <LineId Id="1318" Count="1" />
-      <LineId Id="1467" Count="0" />
-      <LineId Id="1320" Count="0" />
-      <LineId Id="948" Count="0" />
-      <LineId Id="3092" Count="0" />
-      <LineId Id="3080" Count="1" />
-      <LineId Id="3091" Count="0" />
-      <LineId Id="3082" Count="6" />
-      <LineId Id="3501" Count="0" />
-      <LineId Id="3089" Count="0" />
-      <LineId Id="3079" Count="0" />
-      <LineId Id="3090" Count="0" />
-      <LineId Id="570" Count="0" />
-      <LineId Id="1241" Count="0" />
-      <LineId Id="569" Count="0" />
-      <LineId Id="571" Count="0" />
-      <LineId Id="3360" Count="0" />
-      <LineId Id="2712" Count="0" />
-      <LineId Id="668" Count="0" />
-      <LineId Id="3069" Count="0" />
-      <LineId Id="3073" Count="0" />
-      <LineId Id="3076" Count="0" />
-    </LineIds>
-    <LineIds Name="fb_DimmerBus6F.ac00_Event">
-      <LineId Id="140" Count="0" />
-      <LineId Id="181" Count="0" />
-      <LineId Id="183" Count="0" />
-      <LineId Id="246" Count="0" />
-      <LineId Id="245" Count="0" />
-      <LineId Id="247" Count="0" />
-      <LineId Id="251" Count="0" />
-      <LineId Id="274" Count="0" />
-      <LineId Id="428" Count="0" />
-      <LineId Id="468" Count="0" />
-      <LineId Id="346" Count="0" />
-      <LineId Id="429" Count="0" />
-      <LineId Id="249" Count="1" />
-      <LineId Id="265" Count="0" />
-      <LineId Id="421" Count="0" />
-      <LineId Id="450" Count="1" />
-      <LineId Id="460" Count="0" />
-      <LineId Id="494" Count="8" />
-      <LineId Id="493" Count="0" />
-      <LineId Id="461" Count="0" />
-      <LineId Id="481" Count="0" />
-      <LineId Id="470" Count="0" />
-      <LineId Id="482" Count="0" />
-      <LineId Id="485" Count="3" />
-      <LineId Id="503" Count="0" />
-      <LineId Id="490" Count="1" />
-      <LineId Id="484" Count="0" />
-      <LineId Id="483" Count="0" />
-      <LineId Id="462" Count="0" />
-      <LineId Id="478" Count="0" />
-      <LineId Id="463" Count="4" />
-      <LineId Id="282" Count="0" />
-      <LineId Id="469" Count="0" />
-      <LineId Id="347" Count="0" />
-      <LineId Id="264" Count="0" />
-      <LineId Id="270" Count="0" />
-      <LineId Id="420" Count="0" />
-      <LineId Id="272" Count="0" />
-    </LineIds>
-    <LineIds Name="fb_DimmerBus6F.ac01_SetLED">
-      <LineId Id="386" Count="1" />
-      <LineId Id="71" Count="0" />
-      <LineId Id="388" Count="0" />
-      <LineId Id="58" Count="0" />
-      <LineId Id="151" Count="1" />
-      <LineId Id="262" Count="0" />
-      <LineId Id="994" Count="0" />
-      <LineId Id="737" Count="0" />
-      <LineId Id="979" Count="1" />
-      <LineId Id="1579" Count="0" />
-      <LineId Id="1576" Count="0" />
-      <LineId Id="1114" Count="0" />
-      <LineId Id="1577" Count="1" />
-      <LineId Id="981" Count="0" />
-      <LineId Id="1030" Count="2" />
-      <LineId Id="736" Count="0" />
-      <LineId Id="1092" Count="0" />
-      <LineId Id="726" Count="0" />
-      <LineId Id="1430" Count="0" />
-      <LineId Id="727" Count="3" />
-      <LineId Id="735" Count="0" />
-      <LineId Id="327" Count="0" />
-      <LineId Id="1431" Count="0" />
-      <LineId Id="1197" Count="0" />
-      <LineId Id="1432" Count="0" />
-      <LineId Id="1196" Count="0" />
-      <LineId Id="1198" Count="0" />
-      <LineId Id="1584" Count="0" />
-      <LineId Id="1208" Count="0" />
-      <LineId Id="1436" Count="1" />
-      <LineId Id="1467" Count="0" />
-      <LineId Id="1583" Count="0" />
-      <LineId Id="1462" Count="0" />
-      <LineId Id="1206" Count="0" />
-      <LineId Id="1209" Count="0" />
-      <LineId Id="1207" Count="0" />
-      <LineId Id="1199" Count="0" />
-      <LineId Id="1193" Count="0" />
-      <LineId Id="1" Count="1" />
-      <LineId Id="91" Count="0" />
-      <LineId Id="1330" Count="0" />
-      <LineId Id="1327" Count="2" />
-      <LineId Id="92" Count="0" />
-      <LineId Id="1581" Count="1" />
-      <LineId Id="858" Count="0" />
-      <LineId Id="864" Count="0" />
-      <LineId Id="854" Count="0" />
-      <LineId Id="848" Count="0" />
-      <LineId Id="749" Count="0" />
-      <LineId Id="752" Count="0" />
-      <LineId Id="754" Count="0" />
-      <LineId Id="851" Count="0" />
-      <LineId Id="753" Count="0" />
-      <LineId Id="751" Count="0" />
-      <LineId Id="777" Count="0" />
-      <LineId Id="849" Count="0" />
-      <LineId Id="855" Count="0" />
-      <LineId Id="1125" Count="1" />
-      <LineId Id="1128" Count="0" />
-      <LineId Id="1130" Count="1" />
-      <LineId Id="1139" Count="3" />
-      <LineId Id="1465" Count="0" />
-      <LineId Id="1143" Count="0" />
-      <LineId Id="1466" Count="0" />
-      <LineId Id="1138" Count="0" />
-      <LineId Id="1133" Count="1" />
-      <LineId Id="1147" Count="0" />
-      <LineId Id="1144" Count="0" />
-      <LineId Id="1463" Count="0" />
-      <LineId Id="1146" Count="0" />
-      <LineId Id="1145" Count="0" />
-      <LineId Id="1132" Count="0" />
-      <LineId Id="1135" Count="0" />
-      <LineId Id="1148" Count="0" />
-      <LineId Id="1150" Count="1" />
-      <LineId Id="1136" Count="0" />
-      <LineId Id="1129" Count="0" />
-      <LineId Id="309" Count="0" />
-      <LineId Id="282" Count="0" />
-      <LineId Id="10" Count="0" />
-      <LineId Id="1307" Count="0" />
-      <LineId Id="1415" Count="1" />
-      <LineId Id="1414" Count="0" />
-      <LineId Id="1417" Count="0" />
-      <LineId Id="1312" Count="6" />
-      <LineId Id="1323" Count="0" />
-      <LineId Id="599" Count="1" />
-      <LineId Id="1326" Count="0" />
-      <LineId Id="601" Count="2" />
-      <LineId Id="1343" Count="0" />
-      <LineId Id="722" Count="1" />
-      <LineId Id="1346" Count="2" />
-      <LineId Id="860" Count="1" />
-      <LineId Id="830" Count="0" />
-      <LineId Id="724" Count="0" />
-      <LineId Id="20" Count="0" />
-      <LineId Id="887" Count="0" />
-      <LineId Id="240" Count="0" />
-      <LineId Id="222" Count="0" />
-      <LineId Id="633" Count="1" />
-      <LineId Id="636" Count="0" />
-      <LineId Id="638" Count="0" />
-      <LineId Id="635" Count="0" />
-      <LineId Id="514" Count="0" />
-      <LineId Id="941" Count="0" />
-      <LineId Id="940" Count="0" />
-      <LineId Id="984" Count="0" />
-      <LineId Id="1332" Count="6" />
-      <LineId Id="1331" Count="0" />
-      <LineId Id="1340" Count="0" />
-      <LineId Id="955" Count="1" />
-      <LineId Id="1341" Count="0" />
-      <LineId Id="957" Count="2" />
-      <LineId Id="1342" Count="0" />
-      <LineId Id="960" Count="1" />
-      <LineId Id="1349" Count="2" />
-      <LineId Id="962" Count="3" />
-      <LineId Id="942" Count="0" />
-      <LineId Id="966" Count="0" />
-      <LineId Id="968" Count="5" />
-      <LineId Id="996" Count="0" />
-      <LineId Id="967" Count="0" />
-      <LineId Id="1438" Count="2" />
-      <LineId Id="1530" Count="0" />
-      <LineId Id="1056" Count="0" />
-      <LineId Id="1449" Count="0" />
-      <LineId Id="1451" Count="0" />
-      <LineId Id="1447" Count="0" />
-      <LineId Id="1442" Count="0" />
-      <LineId Id="1444" Count="1" />
-      <LineId Id="1441" Count="0" />
-      <LineId Id="1448" Count="0" />
-      <LineId Id="1446" Count="0" />
-      <LineId Id="1549" Count="0" />
-      <LineId Id="1452" Count="1" />
-      <LineId Id="1518" Count="0" />
-      <LineId Id="1455" Count="0" />
-      <LineId Id="1548" Count="0" />
-      <LineId Id="1532" Count="1" />
-      <LineId Id="1545" Count="2" />
-      <LineId Id="1544" Count="0" />
-      <LineId Id="1535" Count="0" />
-      <LineId Id="1550" Count="0" />
-      <LineId Id="1537" Count="1" />
-      <LineId Id="1552" Count="0" />
-      <LineId Id="1539" Count="2" />
-      <LineId Id="1551" Count="0" />
-      <LineId Id="1542" Count="1" />
-      <LineId Id="1536" Count="0" />
-      <LineId Id="1458" Count="0" />
-      <LineId Id="1454" Count="0" />
-      <LineId Id="1531" Count="0" />
-      <LineId Id="1471" Count="1" />
-      <LineId Id="1474" Count="19" />
-      <LineId Id="1557" Count="0" />
-      <LineId Id="1559" Count="8" />
-      <LineId Id="1501" Count="6" />
-      <LineId Id="1568" Count="4" />
-      <LineId Id="1580" Count="0" />
-      <LineId Id="1574" Count="0" />
-      <LineId Id="1573" Count="0" />
-      <LineId Id="1514" Count="1" />
-      <LineId Id="1470" Count="0" />
-      <LineId Id="239" Count="0" />
-      <LineId Id="287" Count="0" />
-      <LineId Id="164" Count="0" />
-      <LineId Id="265" Count="2" />
-      <LineId Id="269" Count="0" />
-      <LineId Id="268" Count="0" />
-      <LineId Id="285" Count="0" />
-      <LineId Id="261" Count="0" />
-      <LineId Id="260" Count="0" />
-      <LineId Id="270" Count="0" />
-      <LineId Id="365" Count="0" />
-      <LineId Id="1411" Count="2" />
-      <LineId Id="1410" Count="0" />
-      <LineId Id="1352" Count="6" />
-      <LineId Id="865" Count="0" />
-      <LineId Id="373" Count="0" />
-      <LineId Id="664" Count="1" />
-      <LineId Id="1360" Count="0" />
-      <LineId Id="666" Count="2" />
-      <LineId Id="1361" Count="0" />
-      <LineId Id="669" Count="1" />
-      <LineId Id="711" Count="0" />
-      <LineId Id="1362" Count="1" />
-      <LineId Id="671" Count="0" />
-      <LineId Id="23" Count="0" />
-      <LineId Id="709" Count="0" />
-      <LineId Id="704" Count="3" />
-      <LineId Id="702" Count="0" />
-      <LineId Id="714" Count="0" />
-      <LineId Id="719" Count="0" />
-      <LineId Id="715" Count="1" />
-      <LineId Id="721" Count="0" />
-      <LineId Id="718" Count="0" />
-      <LineId Id="717" Count="0" />
-      <LineId Id="708" Count="0" />
-      <LineId Id="720" Count="0" />
-      <LineId Id="701" Count="0" />
-      <LineId Id="699" Count="0" />
-      <LineId Id="1364" Count="6" />
-      <LineId Id="689" Count="3" />
-      <LineId Id="1372" Count="0" />
-      <LineId Id="693" Count="2" />
-      <LineId Id="1373" Count="0" />
-      <LineId Id="696" Count="1" />
-      <LineId Id="1374" Count="2" />
-      <LineId Id="698" Count="0" />
-      <LineId Id="286" Count="0" />
-      <LineId Id="917" Count="0" />
-      <LineId Id="904" Count="11" />
-      <LineId Id="703" Count="0" />
-      <LineId Id="918" Count="2" />
-      <LineId Id="1377" Count="6" />
-      <LineId Id="929" Count="3" />
-      <LineId Id="1384" Count="0" />
-      <LineId Id="933" Count="2" />
-      <LineId Id="1387" Count="0" />
-      <LineId Id="936" Count="1" />
-      <LineId Id="1385" Count="1" />
-      <LineId Id="1388" Count="0" />
-      <LineId Id="938" Count="0" />
-      <LineId Id="916" Count="0" />
-      <LineId Id="1276" Count="10" />
-      <LineId Id="1290" Count="0" />
-      <LineId Id="1297" Count="0" />
-      <LineId Id="1291" Count="1" />
-      <LineId Id="1294" Count="1" />
-      <LineId Id="1298" Count="1" />
-      <LineId Id="1296" Count="0" />
-      <LineId Id="1293" Count="0" />
-      <LineId Id="1287" Count="1" />
-      <LineId Id="1233" Count="0" />
-      <LineId Id="1289" Count="0" />
-      <LineId Id="1234" Count="1" />
-      <LineId Id="1389" Count="0" />
-      <LineId Id="1400" Count="1" />
-      <LineId Id="1403" Count="0" />
-      <LineId Id="1402" Count="0" />
-      <LineId Id="1404" Count="0" />
-      <LineId Id="1391" Count="5" />
-      <LineId Id="1399" Count="0" />
-      <LineId Id="1390" Count="0" />
-      <LineId Id="1246" Count="2" />
-      <LineId Id="1405" Count="0" />
-      <LineId Id="1249" Count="2" />
-      <LineId Id="1409" Count="0" />
-      <LineId Id="1252" Count="1" />
-      <LineId Id="1406" Count="2" />
-      <LineId Id="1254" Count="1" />
-      <LineId Id="939" Count="0" />
-      <LineId Id="258" Count="0" />
-      <LineId Id="241" Count="0" />
-      <LineId Id="248" Count="1" />
-      <LineId Id="674" Count="0" />
-      <LineId Id="253" Count="0" />
-      <LineId Id="272" Count="3" />
-      <LineId Id="281" Count="0" />
-      <LineId Id="279" Count="0" />
-      <LineId Id="278" Count="0" />
-      <LineId Id="271" Count="0" />
-      <LineId Id="221" Count="0" />
-      <LineId Id="1028" Count="0" />
-      <LineId Id="3" Count="0" />
-      <LineId Id="155" Count="0" />
-      <LineId Id="154" Count="0" />
-    </LineIds>
-    <LineIds Name="fb_DimmerBus6F.ac01_SetReset">
-      <LineId Id="301" Count="1" />
-      <LineId Id="300" Count="0" />
-      <LineId Id="401" Count="1" />
-      <LineId Id="268" Count="0" />
-      <LineId Id="58" Count="0" />
-      <LineId Id="1" Count="0" />
-      <LineId Id="258" Count="0" />
-      <LineId Id="4" Count="0" />
-      <LineId Id="394" Count="0" />
-      <LineId Id="253" Count="0" />
-      <LineId Id="199" Count="0" />
-      <LineId Id="404" Count="0" />
-      <LineId Id="414" Count="1" />
-      <LineId Id="317" Count="0" />
-      <LineId Id="257" Count="0" />
-      <LineId Id="203" Count="0" />
-      <LineId Id="395" Count="0" />
-      <LineId Id="200" Count="0" />
-      <LineId Id="196" Count="0" />
-      <LineId Id="352" Count="0" />
-      <LineId Id="201" Count="0" />
-      <LineId Id="10" Count="0" />
-      <LineId Id="108" Count="0" />
-      <LineId Id="140" Count="0" />
-      <LineId Id="191" Count="0" />
-      <LineId Id="406" Count="6" />
-      <LineId Id="43" Count="0" />
-      <LineId Id="50" Count="0" />
-      <LineId Id="318" Count="1" />
-      <LineId Id="416" Count="0" />
-      <LineId Id="320" Count="2" />
-      <LineId Id="417" Count="0" />
-      <LineId Id="323" Count="1" />
-      <LineId Id="418" Count="2" />
-      <LineId Id="325" Count="0" />
-      <LineId Id="14" Count="0" />
-      <LineId Id="260" Count="0" />
-      <LineId Id="23" Count="0" />
-      <LineId Id="25" Count="0" />
-      <LineId Id="326" Count="1" />
-      <LineId Id="277" Count="0" />
-      <LineId Id="279" Count="0" />
-      <LineId Id="293" Count="1" />
-      <LineId Id="32" Count="0" />
-      <LineId Id="262" Count="0" />
-      <LineId Id="95" Count="0" />
-      <LineId Id="97" Count="0" />
-      <LineId Id="240" Count="0" />
-      <LineId Id="128" Count="0" />
-      <LineId Id="405" Count="0" />
-      <LineId Id="3" Count="0" />
-      <LineId Id="173" Count="0" />
-    </LineIds>
-    <LineIds Name="fb_DimmerBus6F.ac99_Doku">
-      <LineId Id="1" Count="1" />
-      <LineId Id="12" Count="0" />
-      <LineId Id="9" Count="1" />
-      <LineId Id="13" Count="0" />
-      <LineId Id="192" Count="1" />
-      <LineId Id="190" Count="0" />
-      <LineId Id="178" Count="0" />
-      <LineId Id="180" Count="9" />
-      <LineId Id="179" Count="0" />
-      <LineId Id="191" Count="0" />
-      <LineId Id="3" Count="1" />
-      <LineId Id="177" Count="0" />
-      <LineId Id="15" Count="0" />
-      <LineId Id="28" Count="2" />
-      <LineId Id="16" Count="11" />
-      <LineId Id="14" Count="0" />
-      <LineId Id="31" Count="0" />
-      <LineId Id="41" Count="0" />
-      <LineId Id="32" Count="0" />
-      <LineId Id="34" Count="0" />
-      <LineId Id="36" Count="0" />
-      <LineId Id="48" Count="0" />
-      <LineId Id="44" Count="0" />
-      <LineId Id="47" Count="0" />
-      <LineId Id="37" Count="3" />
-      <LineId Id="35" Count="0" />
-      <LineId Id="49" Count="0" />
-      <LineId Id="51" Count="0" />
-      <LineId Id="54" Count="2" />
-      <LineId Id="52" Count="1" />
-      <LineId Id="50" Count="0" />
-      <LineId Id="59" Count="0" />
-      <LineId Id="57" Count="0" />
-      <LineId Id="60" Count="0" />
-      <LineId Id="62" Count="0" />
-      <LineId Id="64" Count="0" />
-      <LineId Id="81" Count="2" />
-      <LineId Id="65" Count="7" />
-      <LineId Id="84" Count="2" />
-      <LineId Id="73" Count="0" />
-      <LineId Id="75" Count="2" />
-      <LineId Id="88" Count="0" />
-      <LineId Id="87" Count="0" />
-      <LineId Id="89" Count="0" />
-      <LineId Id="78" Count="2" />
-      <LineId Id="63" Count="0" />
-      <LineId Id="90" Count="2" />
-      <LineId Id="107" Count="0" />
-      <LineId Id="115" Count="2" />
-      <LineId Id="108" Count="0" />
-      <LineId Id="118" Count="0" />
-      <LineId Id="111" Count="1" />
-      <LineId Id="120" Count="0" />
-      <LineId Id="119" Count="0" />
-      <LineId Id="121" Count="0" />
-      <LineId Id="113" Count="1" />
-      <LineId Id="106" Count="0" />
-      <LineId Id="93" Count="2" />
-      <LineId Id="123" Count="0" />
-      <LineId Id="134" Count="2" />
-      <LineId Id="124" Count="6" />
-      <LineId Id="137" Count="2" />
-      <LineId Id="131" Count="2" />
-      <LineId Id="122" Count="0" />
-      <LineId Id="96" Count="2" />
-      <LineId Id="142" Count="0" />
-      <LineId Id="154" Count="0" />
-      <LineId Id="153" Count="0" />
-      <LineId Id="155" Count="0" />
-      <LineId Id="143" Count="6" />
-      <LineId Id="156" Count="2" />
-      <LineId Id="150" Count="2" />
-      <LineId Id="140" Count="0" />
-      <LineId Id="99" Count="2" />
-      <LineId Id="160" Count="0" />
-      <LineId Id="171" Count="2" />
-      <LineId Id="161" Count="6" />
-      <LineId Id="174" Count="2" />
-      <LineId Id="168" Count="2" />
-      <LineId Id="105" Count="0" />
-      <LineId Id="231" Count="0" />
-      <LineId Id="61" Count="0" />
-      <LineId Id="232" Count="0" />
-      <LineId Id="195" Count="35" />
-      <LineId Id="194" Count="0" />
-      <LineId Id="42" Count="1" />
-    </LineIds>
   </POU>
 </TcPlcObject>
